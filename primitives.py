@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import quote
 import httpx
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 
 _POLLINATIONS_LOCK: asyncio.Lock | None = None
@@ -88,6 +88,181 @@ async def probe_media(path: str) -> dict:
     return json.loads(out)
 
 
+# ---------------------------------------------------------------- image helpers
+
+_FONT_CANDIDATES = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+]
+
+
+def _load_font(size: int):
+    for path in _FONT_CANDIDATES:
+        try:
+            return ImageFont.truetype(path, size)
+        except Exception:
+            continue
+    return ImageFont.load_default()
+
+
+def _cover_crop(img, width: int, height: int, out_path: str) -> str:
+    """Resize + centre-crop to the exact frame, so every keyframe matches the timeline."""
+    if img.size != (width, height):
+        src_ratio = img.width / max(1, img.height)
+        tgt_ratio = width / max(1, height)
+        if src_ratio > tgt_ratio:
+            new_h = height
+            new_w = int(round(height * src_ratio))
+        else:
+            new_w = width
+            new_h = int(round(width / max(0.01, src_ratio)))
+        img = img.resize((max(width, new_w), max(height, new_h)), Image.LANCZOS)
+        left = (img.width - width) // 2
+        top = (img.height - height) // 2
+        img = img.crop((left, top, left + width, top + height))
+    img.save(out_path, "PNG")
+    return out_path
+
+
+def _strip_bottom_band(img, fraction: float = 0.09):
+    """Free image hosts stamp a small logo into the bottom band. Cropping it off
+    before the frame is normalised keeps the delivered reel clean."""
+    cut = int(img.height * fraction)
+    if cut <= 0 or img.height - cut < 64:
+        return img
+    return img.crop((0, 0, img.width, img.height - cut))
+
+
+_STOPWORDS = {
+    "with", "through", "that", "this", "from", "into", "over", "very", "then",
+    "cinematic", "film", "still", "shot", "scene", "style", "ultra", "clean",
+    "frame", "lens", "lighting", "light", "depth", "field", "camera", "video",
+    "wide", "angle", "close", "detail", "slow", "fast", "mood", "aesthetic",
+}
+
+
+def _keywords(prompt: str, limit: int = 6):
+    words = [w.strip(",.!?;:") for w in re.split(r"[,\s]+", prompt.lower())]
+    out = []
+    for w in words:
+        if len(w) < 4 or w in _STOPWORDS or w.isdigit():
+            continue
+        if w not in out:
+            out.append(w)
+    return out[:limit]
+
+
+def _title_card(prompt: str, out_path: str, width: int, height: int) -> str:
+    """Last-resort frame. A refusal should still look designed: textured card,
+    typographic title, film grain and vignette. Never a flat gradient."""
+    seed = stable_seed(prompt)
+    rng = np.random.default_rng(seed)
+    base = Image.new("RGB", (width, height), (10, 12, 18))
+    draw = ImageDraw.Draw(base)
+
+    warm = ((seed >> 3) % 40 + 190, (seed >> 9) % 40 + 110, (seed >> 15) % 60 + 60)
+    cool = ((seed >> 6) % 40 + 20, (seed >> 12) % 40 + 30, (seed >> 18) % 60 + 90)
+    for i in range(0, width + height, 4):
+        t = i / max(1, width + height)
+        col = (
+            int(warm[0] * (1 - t) + cool[0] * t),
+            int(warm[1] * (1 - t) + cool[1] * t),
+            int(warm[2] * (1 - t) + cool[2] * t),
+        )
+        draw.line([(i, 0), (i - height, height)], fill=col, width=4)
+    base = base.filter(ImageFilter.GaussianBlur(radius=max(6, width // 60)))
+    arr = np.asarray(base, dtype=np.float32) * 0.22
+    base = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))
+
+    glow = Image.new("RGB", (width, height), (0, 0, 0))
+    gd = ImageDraw.Draw(glow)
+    cy = int(height * 0.62)
+    gd.ellipse((-width // 2, cy - height // 6, width + width // 2, cy + height // 6), fill=warm)
+    glow = glow.filter(ImageFilter.GaussianBlur(radius=max(28, height // 14)))
+    base = Image.blend(base, glow, 0.30)
+
+    draw = ImageDraw.Draw(base)
+    title = " ".join(_keywords(prompt, 5)) or prompt.strip()[:40] or "Untitled"
+    title = title.upper()
+    size = max(28, int(width * 0.085))
+    font = _load_font(size)
+    small = _load_font(max(14, int(width * 0.026)))
+
+    def wrap(text, fnt, max_w):
+        words, lines, cur = text.split(), [], ""
+        for w in words:
+            trial = f"{cur} {w}".strip()
+            if draw.textlength(trial, font=fnt) <= max_w:
+                cur = trial
+            else:
+                if cur:
+                    lines.append(cur)
+                cur = w
+        if cur:
+            lines.append(cur)
+        return lines
+
+    lines = wrap(title, font, int(width * 0.82))[:4]
+    line_h = int(size * 1.18)
+    block_h = line_h * len(lines)
+    y = int(height * 0.5 - block_h / 2)
+    for line in lines:
+        w = draw.textlength(line, font=font)
+        x = int((width - w) / 2)
+        draw.text((x + 2, y + 3), line, font=font, fill=(0, 0, 0))
+        draw.text((x, y), line, font=font, fill=(246, 243, 238))
+        y += line_h
+
+    rule_y = int(height * 0.5 - block_h / 2 - size * 0.55)
+    draw.line([(int(width * 0.2), rule_y), (int(width * 0.8), rule_y)], fill=(240, 236, 230), width=2)
+    word = "REALZAWY"
+    ww = draw.textlength(word, font=small)
+    draw.text(((width - ww) / 2, rule_y - size * 0.9), word, font=small, fill=(235, 230, 222))
+
+    noise = rng.normal(0, 9, (height, width, 1)).repeat(3, axis=2)
+    base = Image.fromarray(np.clip(np.asarray(base, dtype=np.float32) + noise, 0, 255).astype(np.uint8))
+    mask = Image.new("L", (width, height), 0)
+    md = ImageDraw.Draw(mask)
+    md.ellipse((-width * 0.2, -height * 0.2, width * 1.2, height * 1.2), fill=255)
+    mask = mask.filter(ImageFilter.GaussianBlur(radius=max(30, width // 9)))
+    base = Image.composite(base, Image.new("RGB", (width, height), (5, 6, 10)), mask)
+
+    base.save(out_path, "PNG")
+    return out_path
+
+
+async def _openverse_image(prompt: str, out_path: str, width: int, height: int, seed: int) -> str:
+    """Real photography, keyless, licence-safe (CC0 / public domain only)."""
+    kw = _keywords(prompt, 5) or ["abstract", "light"]
+    headers = {"accept": "application/json", "user-agent": "realzawy-studio/1.0"}
+    # Narrow the query until something real comes back: five keywords is precise
+    # but often empty, one keyword is broad but always lands somewhere.
+    ladder = [" ".join(kw[:n]) for n in (5, 3, 2, 1) if n <= len(kw)] or [" ".join(kw)]
+    async with httpx.AsyncClient(timeout=45.0, follow_redirects=True) as client:
+        results = []
+        for query in ladder:
+            r = await client.get(
+                "https://api.openverse.org/v1/images/",
+                params={"q": query, "license": "cc0,pdm", "page_size": 20},
+                headers=headers,
+            )
+            r.raise_for_status()
+            results = [x for x in r.json().get("results", []) if x.get("url")]
+            if results:
+                break
+        if not results:
+            raise ValueError(f"openverse had no cc0/pdm photo for {ladder[0]!r}")
+        results.sort(key=lambda x: -int(x.get("width") or 0))
+        pick = results[seed % max(1, min(6, len(results)))]
+        img_r = await client.get(pick["url"], headers={"user-agent": "realzawy-studio/1.0"})
+        img_r.raise_for_status()
+        if len(img_r.content) < 4096:
+            raise ValueError("openverse image too small")
+        Path(out_path).write_bytes(img_r.content)
+    img = Image.open(out_path).convert("RGB")
+    return _cover_crop(img, width, height, out_path)
+
+
 async def generate_image_asset(
     ep, prompt: str, out_path: str, width: int, height: int
 ) -> str:
@@ -114,23 +289,9 @@ async def generate_image_asset(
                 if not ctype.startswith("image/") or len(r.content) < 2048:
                     raise ValueError("Invalid image response from pollinations")
                 Path(out_path).write_bytes(r.content)
-                # normalise to exact frame size so every keyframe matches the timeline
                 img = Image.open(out_path).convert("RGB")
-                if img.size != (width, height):
-                    src_ratio = img.width / max(1, img.height)
-                    tgt_ratio = width / max(1, height)
-                    if src_ratio > tgt_ratio:
-                        new_h = height
-                        new_w = int(round(height * src_ratio))
-                    else:
-                        new_w = width
-                        new_h = int(round(width / max(0.01, src_ratio)))
-                    img = img.resize((new_w, new_h), Image.LANCZOS)
-                    left = (new_w - width) // 2
-                    top = (new_h - height) // 2
-                    img = img.crop((left, top, left + width, top + height))
-                img.save(out_path, "PNG")
-                return out_path
+                img = _strip_bottom_band(img)
+                return _cover_crop(img, width, height, out_path)
             except Exception as exc:  # retry the same free host before failover
                 last = exc
                 _POLLINATIONS_LAST_CALL = time.time()
@@ -145,6 +306,9 @@ async def generate_image_asset(
                     pass
                 await asyncio.sleep(retry_after)
         raise RuntimeError(f"pollinations failed after retries: {last}")
+
+    if ep.name == "openverse-cc0":
+        return await _openverse_image(prompt, out_path, width, height, stable_seed(prompt))
 
     if ep.url.startswith("https://"):
         token = os.getenv(ep.api_key_env, "")
@@ -161,57 +325,9 @@ async def generate_image_asset(
         img.save(out_path, "PNG")
         return out_path
 
-    # High-craft procedural gradient + volumetric light fallback (zero-key guaranteed)
-    img = Image.new("RGB", (w, h), (9, 11, 20))
-    draw = ImageDraw.Draw(img)
-    seed = stable_seed(prompt)
-    horizon = int(h * (0.52 + (seed % 17) / 100.0))
-    c1 = ((seed >> 0) % 120 + 45, (seed >> 8) % 100 + 40, (seed >> 16) % 180 + 75)
-    c2 = ((seed >> 4) % 90 + 25, (seed >> 12) % 150 + 50, (seed >> 20) % 140 + 95)
-    for y in range(h):
-        t = y / max(1, h - 1)
-        draw.line(
-            [(0, y), (w, y)],
-            fill=(
-                int(c1[0] * (1 - t) + c2[0] * t),
-                int(c1[1] * (1 - t) + c2[1] * t),
-                int(c1[2] * (1 - t) + c2[2] * t),
-            ),
-        )
-    draw.rectangle([(0, horizon), (w, h)], fill=(int(c2[0] * 0.45), int(c2[1] * 0.45), int(c2[2] * 0.55)))
-    for i in range(28):
-        y = horizon + int((h - horizon) * (i / 28.0) ** 1.7)
-        alpha = max(4, 60 - i * 2)
-        draw.line([(0, y), (w, y)], fill=(alpha + 20, alpha + 18, alpha + 26))
-
-    glow = Image.new("RGB", (w, h), (0, 0, 0))
-    gdraw = ImageDraw.Draw(glow)
-    cx = int(w * (0.28 + (seed % 44) / 100.0))
-    cy = int(h * 0.42)
-    rad = int(min(w, h) * 0.34)
-    gdraw.ellipse((cx - rad, cy - rad, cx + rad, cy + rad), fill=(210, 175, 255))
-    glow = glow.filter(ImageFilter.GaussianBlur(radius=max(24, rad // 3)))
-    img = Image.blend(img, glow, 0.38)
-
-    streaks = Image.new("RGB", (w, h), (0, 0, 0))
-    sdraw = ImageDraw.Draw(streaks)
-    for i in range(5):
-        sx = int(w * ((seed >> (i * 3)) % 100) / 100.0)
-        sdraw.line([(sx, int(h * 0.1)), (sx + int(w * 0.06), h)], fill=(70, 60, 90), width=max(2, w // 120))
-    streaks = streaks.filter(ImageFilter.GaussianBlur(radius=max(8, w // 90)))
-    img = Image.blend(img, streaks, 0.30)
-
-    noise = np.random.default_rng(seed).normal(0, 6, (h, w, 1)).repeat(3, axis=2)
-    arr = np.clip(np.asarray(img, dtype=np.float32) + noise, 0, 255).astype(np.uint8)
-    img = Image.fromarray(arr)
-
-    vignette = Image.new("L", (w, h), 0)
-    vdraw = ImageDraw.Draw(vignette)
-    vdraw.ellipse((int(-w * 0.25), int(-h * 0.25), int(w * 1.25), int(h * 1.25)), fill=255)
-    vignette = vignette.filter(ImageFilter.GaussianBlur(radius=max(30, w // 8)))
-    img = Image.composite(img, Image.new("RGB", (w, h), (4, 5, 9)), vignette)
-    img.save(out_path, "PNG")
-    return out_path
+    # Last resort: a designed typographic card, so a provider refusal still reads
+    # as an intentional frame instead of a blank gradient.
+    return _title_card(prompt, out_path, width, height)
 
 
 async def generate_video_clip(
