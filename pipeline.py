@@ -264,7 +264,8 @@ async def render_timeline_project(
             [
                 "ffmpeg", "-y", "-i", str(raw_clip_path),
                 "-vf", ",".join(vf_filters),
-                "-an", "-c:v", "libx264", "-crf", "18", "-preset", "fast", str(proc_clip_path),
+                "-an", "-c:v", "libx264", "-crf", "18", "-preset", "fast",
+                "-threads", "2", "-x264-params", "threads=2", str(proc_clip_path),
             ]
         )
         rendered_clips.append(proc_clip_path)
@@ -313,7 +314,7 @@ async def render_timeline_project(
                 "ffmpeg", "-y", *inputs,
                 "-filter_complex", ";".join(filter_parts),
                 "-map", last_label, "-c:v", "libx264", "-crf", "18", "-preset", "fast",
-                "-pix_fmt", "yuv420p", str(video_track),
+                "-pix_fmt", "yuv420p", "-threads", "2", "-x264-params", "threads=2", str(video_track),
             ]
         )
 
@@ -370,7 +371,8 @@ async def render_timeline_project(
         cmd_mux.extend(["-vf", ",".join(vf_final)])
     cmd_mux.extend(
         [
-            "-c:v", "libx264", "-crf", "17", "-preset", "medium", "-pix_fmt", "yuv420p",
+            "-c:v", "libx264", "-crf", "17", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+            "-threads", "2", "-x264-params", "threads=2",
             "-c:a", "aac", "-b:a", "192k", "-shortest", str(pre_fps),
         ]
     )
