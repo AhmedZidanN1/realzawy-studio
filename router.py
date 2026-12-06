@@ -147,7 +147,11 @@ class FreeTierRouter:
         )
         free_pool = [e for e in pool if e.tier == "free"]
         non_free = [e for e in pool if e.tier != "free"]
-        if len(free_pool) > 1:
+        # Images are not load-balanced across free hosts. The generator is the
+        # product; stock photography is only a stand-in for the moment the
+        # generator itself refuses. Round-robining here put a random archival
+        # photo in every other shot while the generator was perfectly healthy.
+        if modality != "image" and len(free_pool) > 1:
             idx = self._rr.get(modality, 0) % len(free_pool)
             self._rr[modality] = idx + 1
             free_pool = free_pool[idx:] + free_pool[:idx]
