@@ -26,16 +26,16 @@ interface CreateTabProps {
 }
 
 const ASPECTS = [
-  { id: "9:16", label: "Reel" },
-  { id: "16:9", label: "Cinema" },
-  { id: "1:1", label: "Square" },
-  { id: "4:5", label: "Portrait" },
+  { id: "9:16", label: "ريل" },
+  { id: "16:9", label: "سينما" },
+  { id: "1:1", label: "مربع" },
+  { id: "4:5", label: "طولي" },
 ];
 
 const LENGTHS = [
-  { value: 10, label: "Short" },
-  { value: 15, label: "Standard" },
-  { value: 30, label: "Long" },
+  { value: 10, label: "قصير" },
+  { value: 15, label: "متوسط" },
+  { value: 30, label: "طويل" },
 ];
 
 export const CreateTab: React.FC<CreateTabProps> = ({
@@ -152,7 +152,7 @@ export const CreateTab: React.FC<CreateTabProps> = ({
       <div className="rz-float lg:col-span-3 bg-white/[0.025] backdrop-blur-2xl border border-white/[0.08] rounded-3xl p-4 flex flex-col gap-3 overflow-y-auto rz-scroll max-h-[calc(100vh-110px)] shadow-2xl">
         <div className="flex items-center justify-between px-1">
           <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-zinc-400">
-            Vault
+            المشاريع
           </span>
 
         </div>
@@ -181,17 +181,17 @@ export const CreateTab: React.FC<CreateTabProps> = ({
             </div>
             <div className="text-[11px] text-zinc-500">
               {p.status === "completed"
-                ? "Ready"
+                ? "جاهز"
                 : p.status === "failed"
-                ? "Could not finish"
-                : "Being made"}
+                ? "لم يكتمل"
+                : "قيد الإنشاء"}
             </div>
           </button>
         ))}
 
         {projects.length === 0 && (
           <div className="text-xs text-zinc-500 px-2 py-6 text-center">
-            Finished reels save themselves to this device, so nothing is lost.
+            الريلز الجاهزة تُحفظ على جهازك، فلا يضيع شيء.
           </div>
         )}
 
@@ -199,7 +199,7 @@ export const CreateTab: React.FC<CreateTabProps> = ({
           <div className="mt-2 pt-3 border-t border-white/[0.07]">
             <div className="flex items-center justify-between px-1 mb-2">
               <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-zinc-400">
-                Saved here
+                محفوظ هنا
               </span>
 
             </div>
@@ -212,16 +212,16 @@ export const CreateTab: React.FC<CreateTabProps> = ({
                     setAspect(r.aspect || "9:16");
                     setFps(r.fps || 30);
                   }}
-                  title="Load this prompt again"
+                  title="استخدم هذه الكلمات مرة أخرى"
                   className="text-left px-2.5 py-2 rounded-xl bg-white/[0.02] border border-white/[0.05] hover:border-emerald-400/40 hover:bg-emerald-500/5 transition"
                 >
                   <div className="text-[11px] text-zinc-200 truncate">{r.prompt}</div>
-                  <div className="text-[10px] text-zinc-500">Saved on this device</div>
+                  <div className="text-[10px] text-zinc-500">محفوظ على جهازك</div>
                 </button>
               ))}
             </div>
             <p className="text-[10px] leading-relaxed text-zinc-600 px-1 mt-2">
-              Tap one to use its words again.
+              اضغط على أي منها لاستخدام كلماتها مرة أخرى.
             </p>
           </div>
         )}
@@ -248,10 +248,10 @@ export const CreateTab: React.FC<CreateTabProps> = ({
                 <Loader2 className="w-6 h-6 text-fuchsia-300 animate-spin" />
               </div>
               <p className="text-sm font-semibold text-white tracking-wide">
-                Making your reel…
+                نجهّز الريل…
               </p>
               <p className="text-xs text-zinc-400 max-w-sm">
-                You can close this tab. It keeps working.
+                يمكنك إغلاق الصفحة، والعمل يستمر.
               </p>
             </div>
           ) : (
@@ -260,10 +260,10 @@ export const CreateTab: React.FC<CreateTabProps> = ({
                 <Compass className="w-5 h-5 text-fuchsia-300" />
               </div>
               <p className="text-sm font-medium text-zinc-200">
-                Describe any scene, reel, commercial, or montage
+                اوصف أي مشهد أو ريل أو إعلان أو مونتاج
               </p>
               <p className="text-xs text-zinc-500 max-w-sm">
-                Turn text directly into a finished video with voiceover, music mix, and subtitles.
+                حوّل النص إلى فيديو جاهز بصوت وموسيقى ونص على الشاشة.
               </p>
             </div>
           )}
@@ -275,13 +275,13 @@ export const CreateTab: React.FC<CreateTabProps> = ({
                 download={`realzawy_${activeProject?.id || "reel"}.mp4`}
                 className="px-4 py-2 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition flex items-center gap-1.5 shadow-lg"
               >
-                <Download className="w-3.5 h-3.5" /> Download
+                <Download className="w-3.5 h-3.5" /> تنزيل
               </a>
               <button
                 onClick={onOpenInEditor}
                 className="px-4 py-2 rounded-2xl bg-white/10 hover:bg-fuchsia-500 text-white backdrop-blur-xl border border-white/15 text-xs font-semibold transition flex items-center gap-1.5 shadow-lg"
               >
-                Edit Cut <ArrowUpRight className="w-3.5 h-3.5" />
+                تعديل المونتاج <ArrowUpRight className="w-3.5 h-3.5" />
               </button>
             </div>
           )}
@@ -309,7 +309,7 @@ export const CreateTab: React.FC<CreateTabProps> = ({
             rows={2}
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
-            placeholder="Write your idea, visual mood, story beats, or montage..."
+            placeholder="اكتب فكرتك أو الجو البصري أو المشاهد…"
             className="w-full bg-transparent text-sm text-zinc-100 placeholder-zinc-500 resize-none focus:outline-none leading-relaxed"
           />
 
@@ -346,7 +346,7 @@ export const CreateTab: React.FC<CreateTabProps> = ({
               className="px-5 py-2 rounded-2xl bg-gradient-to-r from-fuchsia-600 via-violet-600 to-sky-600 hover:brightness-110 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-2 shadow-lg shadow-fuchsia-600/25 transition"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              {submitting ? "Starting..." : "Create"}
+              {submitting ? "جارٍ البدء…" : "إنشاء"}
             </button>
           </div>
         </form>
