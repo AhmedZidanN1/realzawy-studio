@@ -5,13 +5,16 @@ import httpx
 from pathlib import Path
 from router import FreeTierRouter
 from primitives import (
+    english_visual_prompt,
     generate_image_asset,
     generate_video_clip,
     generate_tts_audio,
     generate_music_bed,
+    has_arabic,
     interpolate_fps_if_needed,
     probe_media,
     run_cmd,
+    translate_to_english,
 )
 
 ASPECT_PRESETS = {
@@ -306,6 +309,27 @@ async def render_timeline_project(
             tts_dur + 0.35 if (sc.get("narration") or "").strip() else 0.0,
         )
         sc["duration"] = round(base_dur, 2)
+
+        # Arabic subject text means nothing to a free image model: it sees only the
+        # English style tail and invents a picture. Translate the shot description
+        # before it reaches the generator, and never send Arabic down this path.
+        vp = str(sc.get("visual_prompt") or "")
+        if has_arabic(vp):
+            translated = await translate_to_english(vp)
+            if translated:
+                sc["visual_prompt"] = translated
+                await log_fn(
+                    "stage_translate",
+                    f"[{shot_id}] Shot description translated for the image model",
+                    {"shot": shot_id},
+                )
+            else:
+                sc["visual_prompt"] = english_visual_prompt(vp)
+                await log_fn(
+                    "stage_translate",
+                    f"[{shot_id}] Translation unavailable; shot sent without Arabic text",
+                    {"shot": shot_id},
+                )
 
         if not skip_generation or not img_path.exists():
             await log_fn("stage_image", f"[{shot_id}] Generating keyframe", {"shot": shot_id})
