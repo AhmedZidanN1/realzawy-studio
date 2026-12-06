@@ -272,7 +272,7 @@ async def generate_image_asset(
         url = f"{ep.url}{quote(prompt)}?width={w}&height={h}&nologo=true&seed={seed}&model=flux"
         last = None
         global _POLLINATIONS_LAST_CALL
-        for attempt in range(3):
+        for attempt in range(5):
             try:
                 # Free tier allows one image every 45 seconds per IP. Anything
                 # faster comes back 402 and the shot drops to the procedural
@@ -296,12 +296,12 @@ async def generate_image_asset(
                 last = exc
                 _POLLINATIONS_LAST_CALL = time.time()
                 # A 402 tells us exactly how long the window has left.
-                retry_after = 50.0
+                retry_after = 52.0
                 try:
                     body = exc.response.text  # type: ignore[attr-defined]
                     m = re.search(r"[Rr]etry after (\d+)s", body)
                     if m:
-                        retry_after = float(m.group(1)) + 3.0
+                        retry_after = float(m.group(1)) + 5.0
                 except Exception:
                     pass
                 await asyncio.sleep(retry_after)
