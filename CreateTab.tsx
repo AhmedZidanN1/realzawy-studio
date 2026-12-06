@@ -57,7 +57,67 @@ export const CreateTab: React.FC<CreateTabProps> = ({
   const [fps, setFps] = useState(30);
   const [submitting, setSubmitting] = useState(false);
   const [providers, setProviders] = useState<any[]>([]);
+  const [savedReels, setSavedReels] = useState<any[]>([]);
   const stageRef = useRef<HTMLDivElement | null>(null);
+
+  // Free hosting keeps no disk: the server forgets every project when it sleeps
+  // or redeploys. So the moment a reel finishes, pull the file onto this device
+  // and keep a manifest of what was made, which survives the wipe.
+  const MANIFEST_KEY = "rz_manifest";
+
+  const readManifest = (): any[] => {
+    try {
+      const raw = localStorage.getItem(MANIFEST_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  };
+
+  useEffect(() => {
+    setSavedReels(readManifest());
+  }, []);
+
+  useEffect(() => {
+    const p = activeProject;
+    if (!p || p.status !== "completed") return;
+    const out = p?.timeline?.output_url;
+    if (!out) return;
+    const entry = {
+      id: p.id,
+      prompt: p.prompt,
+      aspect: p.timeline?.aspect || "9:16",
+      fps: p.timeline?.fps || 30,
+      seconds: p.timeline?.probe?.duration || "",
+      savedAt: Date.now(),
+    };
+    const list = readManifest();
+    const next = [entry, ...list.filter((x: any) => x.id !== entry.id)].slice(0, 40);
+    try {
+      localStorage.setItem(MANIFEST_KEY, JSON.stringify(next));
+    } catch {
+      /* storage full or disabled */
+    }
+    setSavedReels(next);
+
+    // one automatic save per finished reel, then never again for that id
+    const flag = `rz_saved_${p.id}`;
+    try {
+      if (localStorage.getItem(flag)) return;
+      localStorage.setItem(flag, "1");
+    } catch {
+      return;
+    }
+    const url = mediaUrl(out, p.updated_at);
+    if (!url) return;
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `realzawy_${p.id}.mp4`;
+    a.rel = "noopener";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }, [activeProject?.id, activeProject?.status]);
 
   useEffect(() => {
     if (!stageRef.current) return;
@@ -161,7 +221,43 @@ export const CreateTab: React.FC<CreateTabProps> = ({
         {projects.length === 0 && (
           <div className="text-xs text-zinc-500 px-2 py-6 text-center">
             Reels live here while the server is awake. Free hosting wipes them when
-            the service sleeps, so download each reel when it finishes.
+            the service sleeps, so every finished reel is saved to this device
+            automatically.
+          </div>
+        )}
+
+        {savedReels.length > 0 && (
+          <div className="mt-2 pt-3 border-t border-white/[0.07]">
+            <div className="flex items-center justify-between px-1 mb-2">
+              <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-zinc-400">
+                Saved here
+              </span>
+              <span className="text-[11px] font-mono text-zinc-500">
+                {savedReels.length}
+              </span>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              {savedReels.slice(0, 8).map((r) => (
+                <button
+                  key={r.id}
+                  onClick={() => {
+                    setPrompt(r.prompt || "");
+                    setAspect(r.aspect || "9:16");
+                    setFps(r.fps || 30);
+                  }}
+                  title="Load this prompt again"
+                  className="text-left px-2.5 py-2 rounded-xl bg-white/[0.02] border border-white/[0.05] hover:border-emerald-400/40 hover:bg-emerald-500/5 transition"
+                >
+                  <div className="text-[11px] text-zinc-200 truncate">{r.prompt}</div>
+                  <div className="text-[10px] font-mono text-zinc-500">
+                    {r.aspect} / {r.fps}fps / saved {new Date(r.savedAt).toLocaleDateString()}
+                  </div>
+                </button>
+              ))}
+            </div>
+            <p className="text-[10px] leading-relaxed text-zinc-600 px-1 mt-2">
+              Kept on this device, not on the server. Tap one to reuse its prompt.
+            </p>
           </div>
         )}
       </div>
