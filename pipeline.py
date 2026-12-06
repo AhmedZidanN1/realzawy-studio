@@ -285,38 +285,45 @@ async def render_timeline_project(
     if len(rendered_clips) == 1:
         await run_cmd(["ffmpeg", "-y", "-i", str(rendered_clips[0]), "-c", "copy", str(video_track)])
     else:
-        inputs = []
-        for c in rendered_clips:
-            inputs.extend(["-i", str(c)])
-        filter_parts = []
-        last_label = "[0:v]"
-        offset = 0.0
+        # Stitch pairwise. One filter graph holding every clip decodes all of
+        # them at once and blows a 512MB instance; two inputs per pass keeps
+        # the transitions and stays inside the budget.
+        current_clip = rendered_clips[0]
+        current_dur = float(scenes[0]["effective_duration"])
         for i in range(1, len(rendered_clips)):
-            prev_dur = float(scenes[i - 1]["effective_duration"])
+            prev_dur = current_dur
             trans = scenes[i].get("transition", "fade")
             xfade_dur = 0.35 if trans != "none" and prev_dur > 1.0 else 0.0
-            offset += max(0.1, prev_dur - xfade_dur)
-            out_label = f"[v{i}]"
+            step_out = project_dir / f"stitch_{i}.mp4"
             if xfade_dur > 0:
                 t_name = (
                     trans
                     if trans in {"fade", "wipeleft", "wiperight", "dissolve", "slideup"}
                     else "fade"
                 )
-                filter_parts.append(
-                    f"{last_label}[{i}:v]xfade=transition={t_name}:duration={xfade_dur:.3f}:offset={offset:.3f}{out_label}"
+                offset = max(0.1, prev_dur - xfade_dur)
+                await run_cmd(
+                    [
+                        "ffmpeg", "-y", "-i", str(current_clip), "-i", str(rendered_clips[i]),
+                        "-filter_complex",
+                        f"[0:v][1:v]xfade=transition={t_name}:duration={xfade_dur:.3f}:offset={offset:.3f}[v]",
+                        "-map", "[v]", "-c:v", "libx264", "-crf", "18", "-preset", "fast",
+                        "-pix_fmt", "yuv420p", str(step_out),
+                    ]
                 )
+                current_dur = prev_dur + float(scenes[i]["effective_duration"]) - xfade_dur
             else:
-                filter_parts.append(f"{last_label}[{i}:v]concat=n=2:v=1:a=0{out_label}")
-            last_label = out_label
-        await run_cmd(
-            [
-                "ffmpeg", "-y", *inputs,
-                "-filter_complex", ";".join(filter_parts),
-                "-map", last_label, "-c:v", "libx264", "-crf", "18", "-preset", "fast",
-                "-pix_fmt", "yuv420p", "-threads", "2", "-x264-params", "threads=2", str(video_track),
-            ]
-        )
+                await run_cmd(
+                    [
+                        "ffmpeg", "-y", "-i", str(current_clip), "-i", str(rendered_clips[i]),
+                        "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+                        "-map", "[v]", "-c:v", "libx264", "-crf", "18", "-preset", "fast",
+                        "-pix_fmt", "yuv420p", str(step_out),
+                    ]
+                )
+                current_dur = prev_dur + float(scenes[i]["effective_duration"])
+            current_clip = step_out
+        await run_cmd(["ffmpeg", "-y", "-i", str(current_clip), "-c", "copy", str(video_track)])
 
     vid_info = await probe_media(str(video_track))
     total_dur = float(vid_info["format"]["duration"])
