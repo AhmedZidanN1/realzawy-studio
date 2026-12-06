@@ -40,27 +40,91 @@ def subtitle_font_name() -> str:
     return "Sans"
 
 
-def format_srt_time(seconds: float) -> str:
-    ms = int(round((seconds % 1) * 1000))
-    total = int(seconds)
-    s = total % 60
-    m = (total // 60) % 60
-    h = total // 3600
-    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+def _ass_time(seconds: float) -> str:
+    cs = int(round(max(0.0, seconds) * 100))
+    h, rem = divmod(cs, 360000)
+    m, rem = divmod(rem, 6000)
+    sec, cs = divmod(rem, 100)
+    return f"{h}:{m:02d}:{sec:02d}.{cs:02d}"
 
 
-def write_srt(scenes: list[dict], srt_path: str):
+def _is_arabic(text: str) -> bool:
+    return any(
+        "\u0600" <= ch <= "\u06ff" or "\u0750" <= ch <= "\u077f" or "\ufb50" <= ch <= "\ufdff"
+        for ch in text
+    )
+
+
+def caption_font_name(arabic: bool) -> str:
+    """A face that belongs in a frame, not a fallback terminal font."""
+    if arabic:
+        for path, family in (
+            ("/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf", "Noto Sans Arabic"),
+            ("/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf", "Noto Naskh Arabic"),
+            ("/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf", "Noto Sans Arabic"),
+            ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "DejaVu Sans"),
+        ):
+            if Path(path).exists():
+                return family
+        return "DejaVu Sans"
+    for path, family in (
+        ("/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf", "Noto Sans"),
+        ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "DejaVu Sans"),
+        ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "DejaVu Sans"),
+    ):
+        if Path(path).exists():
+            return family
+    return "Sans"
+
+
+def write_ass(scenes: list[dict], ass_path: str, width: int, height: int):
+    """Captions as a type treatment: lower third, no box, tight tracking,
+    a short fade and a small rise instead of a hard cut-on."""
+    size = max(26, int(round(height * 0.050)))
+    margin_v = int(round(height * 0.175))
+    outline = max(1.6, round(height * 0.0021, 1))
+    shadow = max(1.6, round(height * 0.0026, 1))
+    side = int(round(width * 0.09))
+    head = [
+        "[Script Info]",
+        "ScriptType: v4.00+",
+        f"PlayResX: {width}",
+        f"PlayResY: {height}",
+        "WrapStyle: 0",
+        "ScaledBorderAndShadow: yes",
+        "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
+        "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
+        "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+        f"Style: RZ,{caption_font_name(False)},{size},&H00FFFFFF,&H00FFFFFF,&H5A000000,"
+        f"&H5A000000,-1,0,0,0,100,100,0,0,1,{outline},{shadow},2,{side},{side},{margin_v},1",
+        "",
+        "[Events]",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    ]
     lines = []
     cursor = 0.0
-    for idx, sc in enumerate(scenes, start=1):
+    for sc in scenes:
         dur = float(sc.get("effective_duration", sc.get("duration", 3.0)))
-        text = sc.get("subtitle") or sc.get("narration") or ""
-        if text.strip():
+        text = (sc.get("subtitle") or sc.get("narration") or "").strip()
+        if text:
+            arabic = _is_arabic(text)
+            fade_ms = int(round(min(0.38, max(0.20, dur * 0.16)) * 1000))
+            x = int(width / 2)
+            y = height - margin_v
+            rise = max(8, int(round(height * 0.014)))
+            tags = (
+                "{\\an2\\move(%d,%d,%d,%d,0,%d)\\fad(%d,%d)\\fn%s\\fs%d\\fsp%s\\bord%s\\shad%s}"
+                % (x, y + rise, x, y, fade_ms, fade_ms, fade_ms,
+                   caption_font_name(arabic), size, "0" if arabic else "0.6", outline, shadow)
+            )
+            body = text.replace("\n", "\\N")
             lines.append(
-                f"{idx}\n{format_srt_time(cursor)} --> {format_srt_time(cursor + dur)}\n{text.strip()}\n"
+                f"Dialogue: 0,{_ass_time(cursor)},{_ass_time(cursor + dur)},RZ,,0,0,0,,{tags}{body}"
             )
         cursor += dur
-    Path(srt_path).write_text("\n".join(lines), encoding="utf-8")
+    Path(ass_path).write_text("\n".join(head + lines) + "\n", encoding="utf-8")
 
 
 async def plan_storyboard(
@@ -386,17 +450,14 @@ async def render_timeline_project(
         ]
     )
 
-    srt_path = project_dir / "captions.srt"
-    write_srt(scenes, str(srt_path))
+    ass_path = project_dir / "captions.ass"
+    write_ass(scenes, str(ass_path), width, height)
     pre_fps = project_dir / "master_base.mp4"
     burn_subs = timeline.get("burn_subtitles", True)
     vf_final = []
-    if burn_subs and srt_path.stat().st_size > 0:
-        escaped_srt = str(srt_path.resolve()).replace("\\", "/").replace(":", "\\:")
-        vf_final.append(
-            f"subtitles='{escaped_srt}':force_style='FontName={subtitle_font_name()},FontSize=16,PrimaryColour=&H00FFFFFF,"
-            f"OutlineColour=&H80000000,BorderStyle=3,Outline=1,Shadow=0,MarginV=48'"
-        )
+    if burn_subs and ass_path.stat().st_size > 0:
+        escaped_ass = str(ass_path.resolve()).replace("\\", "/").replace(":", "\\:")
+        vf_final.append(f"subtitles=filename='{escaped_ass}'")
 
     cmd_mux = ["ffmpeg", "-y", "-i", str(video_track), "-i", str(mixed_audio)]
     if vf_final:
