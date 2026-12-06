@@ -74,18 +74,22 @@ class FreeTierRouter:
                 "https://image.pollinations.ai/prompt/", "", "flux"
             ),
             ProviderEndpoint(
-                "hf-flux-schnell", "image", "free", 2,
+                "openverse-cc0", "image", "free", 2,
+                "https://api.openverse.org/v1/images/", "", "cc0-photo-search"
+            ),
+            ProviderEndpoint(
+                "hf-flux-schnell", "image", "free", 3,
                 "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell",
                 "HF_TOKEN", "FLUX.1-schnell"
             ),
             ProviderEndpoint(
-                "hf-sdxl-base", "image", "free", 3,
+                "hf-sdxl-base", "image", "free", 4,
                 "https://router.huggingface.co/hf-inference/models/stabilityai/stable-diffusion-xl-base-1.0",
                 "HF_TOKEN", "sdxl-base-1.0"
             ),
             ProviderEndpoint(
-                "realzawy-shader-keyframe", "image", "local", 99,
-                "local://shader-frame", "", "oklch-atmosphere-v2"
+                "realzawy-title-card", "image", "local", 99,
+                "local://title-card", "", "typographic-card-v3"
             ),
 
             # --- Video Motion Models (Free Tiers First) ---
