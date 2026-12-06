@@ -252,8 +252,22 @@ async def _openverse_image(prompt: str, out_path: str, width: int, height: int, 
                 break
         if not results:
             raise ValueError(f"openverse had no cc0/pdm photo for {ladder[0]!r}")
-        results.sort(key=lambda x: -int(x.get("width") or 0))
-        pick = results[seed % max(1, min(6, len(results)))]
+        def _relevance(item):
+            hay = " ".join(str(item.get(k) or "") for k in ("title", "description")).lower()
+            for t in item.get("tags") or []:
+                hay += " " + str(t.get("name") if isinstance(t, dict) else t).lower()
+            return sum(1 for w in kw if w in hay)
+
+        scored = [(_relevance(x), x) for x in results]
+        best = max(s for s, _ in scored)
+        if best <= 0:
+            # Nothing on Openverse actually matches the subject. An unrelated
+            # archival photo reads as a mistake in the finished reel, so hand
+            # the shot on rather than shipping someone else's picture.
+            raise ValueError(f"openverse results did not match {kw!r}")
+        good = [x for s, x in scored if s == best]
+        good.sort(key=lambda x: -int(x.get("width") or 0))
+        pick = good[seed % max(1, min(6, len(good)))]
         img_r = await client.get(pick["url"], headers={"user-agent": "realzawy-studio/1.0"})
         img_r.raise_for_status()
         if len(img_r.content) < 4096:
