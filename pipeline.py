@@ -1,0 +1,398 @@
+import os
+import json
+import shutil
+import httpx
+from pathlib import Path
+from router import FreeTierRouter
+from primitives import (
+    generate_image_asset,
+    generate_video_clip,
+    generate_tts_audio,
+    generate_music_bed,
+    interpolate_fps_if_needed,
+    probe_media,
+    run_cmd,
+)
+
+ASPECT_PRESETS = {
+    "9:16": (1080, 1920),
+    "16:9": (1920, 1080),
+    "1:1": (1080, 1080),
+    "4:5": (1080, 1350),
+}
+
+
+def subtitle_font_name() -> str:
+    candidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+    ]
+    for c in candidates:
+        if Path(c).exists():
+            if "DejaVu" in c:
+                return "DejaVu Sans"
+            return "Noto Sans"
+    return "Sans"
+
+
+def format_srt_time(seconds: float) -> str:
+    ms = int(round((seconds % 1) * 1000))
+    total = int(seconds)
+    s = total % 60
+    m = (total // 60) % 60
+    h = total // 3600
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def write_srt(scenes: list[dict], srt_path: str):
+    lines = []
+    cursor = 0.0
+    for idx, sc in enumerate(scenes, start=1):
+        dur = float(sc.get("effective_duration", sc.get("duration", 3.0)))
+        text = sc.get("subtitle") or sc.get("narration") or ""
+        if text.strip():
+            lines.append(
+                f"{idx}\n{format_srt_time(cursor)} --> {format_srt_time(cursor + dur)}\n{text.strip()}\n"
+            )
+        cursor += dur
+    Path(srt_path).write_text("\n".join(lines), encoding="utf-8")
+
+
+async def plan_storyboard(
+    router: FreeTierRouter, prompt: str, target_seconds: int, aspect: str, log_fn
+) -> dict:
+    n_scenes = max(3, min(8, round(target_seconds / 4.5)))
+    per_dur = round(target_seconds / n_scenes, 2)
+
+    async def _call_llm(ep):
+        if ep.url.startswith("local://"):
+            clauses = [c.strip() for c in prompt.replace(".", ",").split(",") if c.strip()]
+            if not clauses:
+                clauses = [prompt]
+            # Spread the idea across the shots so no two frames repeat: split the
+            # prompt into beats when it has fewer clauses than shots.
+            words = " ".join(clauses).split()
+            if len(clauses) >= n_scenes:
+                beats = clauses[:n_scenes]
+            else:
+                per = max(1, round(len(words) / n_scenes))
+                beats = [" ".join(words[i * per:(i + 1) * per]) for i in range(n_scenes)]
+                beats = [b for b in beats if b.strip()] or clauses
+                while len(beats) < n_scenes:
+                    beats.append(beats[-1])
+            shots = [
+                "wide establishing shot, deep depth of field",
+                "low angle close detail, shallow focus",
+                "slow lateral tracking shot, layered foreground",
+                "aerial wide shot, atmospheric haze",
+                "medium portrait framing, rim light",
+                "macro detail shot, texture and grain",
+                "over-the-shoulder shot, bokeh highlights",
+                "high angle shot, graphic composition",
+            ]
+            lights = [
+                "dramatic chiaroscuro rim lighting",
+                "cool moonlight with warm practicals",
+                "neon spill and volumetric fog",
+                "soft overcast key with deep shadows",
+            ]
+            motions = ["push_in", "pan_right", "pull_out"]
+            transitions = ["none", "fade", "dissolve", "wipeleft"]
+            scenes = []
+            for i in range(n_scenes):
+                c = beats[i % len(beats)]
+                scenes.append(
+                    {
+                        "id": f"shot_{i+1:02d}",
+                        "duration": per_dur,
+                        "visual_prompt": (
+                            f"Cinematic film still, {c}, {shots[i % len(shots)]}, "
+                            f"{lights[i % len(lights)]}, 35mm lens, ultra clean frame"
+                        ),
+                        "narration": c,
+                        "subtitle": c[:64],
+                        "motion": motions[i % len(motions)],
+                        "transition": transitions[i % len(transitions)] if i > 0 else "none",
+                        "trim_start": 0.0,
+                        "trim_end": per_dur,
+                        "speed": 1.0,
+                    }
+                )
+            return {
+                "title": prompt[:48],
+                "aspect": aspect,
+                "fps": 30,
+                "music_prompt": f"cinematic modern score for {prompt}",
+                "music_gain": 0.22,
+                "voice_gain": 1.0,
+                "burn_subtitles": True,
+                "scenes": scenes,
+            }
+
+        token = os.getenv(ep.api_key_env, "")
+        if not token:
+            raise ValueError(f"Missing {ep.api_key_env}")
+        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+        sys_msg = (
+            "Return ONLY valid JSON with keys: title, music_prompt, scenes "
+            "(array of {id, duration, visual_prompt, narration, subtitle, motion, transition}). "
+            f"Produce {n_scenes} shots totaling ~{target_seconds}s for aspect {aspect}."
+        )
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            r = await client.post(
+                ep.url,
+                headers=headers,
+                json={
+                    "model": ep.model,
+                    "messages": [
+                        {"role": "system", "content": sys_msg},
+                        {"role": "user", "content": prompt},
+                    ],
+                    "temperature": 0.6,
+                },
+            )
+            r.raise_for_status()
+            content = r.json()["choices"][0]["message"]["content"]
+            start, end = content.find("{"), content.rfind("}") + 1
+            data = json.loads(content[start:end])
+            for idx, sc in enumerate(data["scenes"]):
+                sc.setdefault("id", f"shot_{idx+1:02d}")
+                sc.setdefault("duration", per_dur)
+                sc.setdefault("trim_start", 0.0)
+                sc.setdefault("trim_end", float(sc["duration"]))
+                sc.setdefault("speed", 1.0)
+                sc.setdefault("transition", "fade" if idx > 0 else "none")
+                sc.setdefault("motion", "push_in")
+            data.setdefault("aspect", aspect)
+            data.setdefault("fps", 30)
+            data.setdefault("music_gain", 0.22)
+            data.setdefault("voice_gain", 1.0)
+            data.setdefault("burn_subtitles", True)
+            return data
+
+    plan, provider = await router.execute_with_failover("llm", _call_llm, log_fn)
+    plan["director_provider"] = provider
+    return plan
+
+
+async def render_timeline_project(
+    router: FreeTierRouter,
+    project_dir: Path,
+    timeline: dict,
+    log_fn,
+    skip_generation: bool = False,
+) -> dict:
+    aspect = timeline.get("aspect", "9:16")
+    width, height = ASPECT_PRESETS.get(aspect, (1080, 1920))
+    fps = int(timeline.get("fps", 30))
+    scenes = timeline["scenes"]
+
+    assets_dir = project_dir / "assets"
+    assets_dir.mkdir(parents=True, exist_ok=True)
+
+    rendered_clips: list[Path] = []
+    voice_segments: list[Path] = []
+
+    for sc in scenes:
+        shot_id = sc["id"]
+        img_path = assets_dir / f"{shot_id}_keyframe.png"
+        raw_clip_path = assets_dir / f"{shot_id}_raw.mp4"
+        proc_clip_path = assets_dir / f"{shot_id}_proc.mp4"
+        tts_path = assets_dir / f"{shot_id}_voice.wav"
+
+        if not skip_generation or not tts_path.exists():
+            await log_fn("stage_tts", f"[{shot_id}] Synthesizing voiceover", {"shot": shot_id})
+            await router.execute_with_failover(
+                "tts",
+                lambda ep, t=sc.get("narration", ""), p=str(tts_path): generate_tts_audio(ep, t, p),
+                log_fn,
+            )
+
+        tts_info = await probe_media(str(tts_path))
+        tts_dur = float(tts_info["format"].get("duration", 0.0))
+        base_dur = max(
+            float(sc.get("duration", 3.5)),
+            tts_dur + 0.35 if (sc.get("narration") or "").strip() else 0.0,
+        )
+        sc["duration"] = round(base_dur, 2)
+
+        if not skip_generation or not img_path.exists():
+            await log_fn("stage_image", f"[{shot_id}] Generating keyframe", {"shot": shot_id})
+            _, img_prov = await router.execute_with_failover(
+                "image",
+                lambda ep, pr=sc["visual_prompt"], p=str(img_path): generate_image_asset(
+                    ep, pr, p, width, height
+                ),
+                log_fn,
+            )
+            sc["image_provider"] = img_prov
+
+        if not skip_generation or not raw_clip_path.exists():
+            await log_fn(
+                "stage_video",
+                f"[{shot_id}] Generating motion shot ({base_dur:.1f}s)",
+                {"shot": shot_id},
+            )
+            _, vid_prov = await router.execute_with_failover(
+                "video",
+                lambda ep, pr=sc["visual_prompt"], kp=str(img_path), op=str(raw_clip_path), d=base_dur, m=sc.get(
+                    "motion", "push_in"
+                ): generate_video_clip(ep, pr, kp, op, d, width, height, fps, m),
+                log_fn,
+            )
+            sc["video_provider"] = vid_prov
+
+        t_start = float(sc.get("trim_start", 0.0))
+        t_end = float(sc.get("trim_end", base_dur))
+        if t_end <= t_start:
+            t_end = base_dur
+        speed = max(0.25, min(4.0, float(sc.get("speed", 1.0))))
+        clip_len = max(0.5, (t_end - t_start) / speed)
+        sc["effective_duration"] = round(clip_len, 2)
+
+        vf_filters = [
+            f"trim=start={t_start:.3f}:end={t_end:.3f}",
+            f"setpts=(PTS-STARTPTS)/{speed:.4f}",
+            f"scale={width}:{height}:force_original_aspect_ratio=increase",
+            f"crop={width}:{height}",
+            f"fps={fps}",
+            "format=yuv420p",
+        ]
+        await run_cmd(
+            [
+                "ffmpeg", "-y", "-i", str(raw_clip_path),
+                "-vf", ",".join(vf_filters),
+                "-an", "-c:v", "libx264", "-crf", "18", "-preset", "fast", str(proc_clip_path),
+            ]
+        )
+        rendered_clips.append(proc_clip_path)
+
+        padded_voice = assets_dir / f"{shot_id}_voice_padded.wav"
+        await run_cmd(
+            [
+                "ffmpeg", "-y", "-i", str(tts_path),
+                "-af", f"apad=whole_dur={clip_len:.3f},atrim=0:{clip_len:.3f}",
+                "-ar", "44100", "-ac", "2", str(padded_voice),
+            ]
+        )
+        voice_segments.append(padded_voice)
+
+    await log_fn("stage_assemble", "Stitching cuts & transitions", {})
+    video_track = project_dir / "video_track.mp4"
+    if len(rendered_clips) == 1:
+        await run_cmd(["ffmpeg", "-y", "-i", str(rendered_clips[0]), "-c", "copy", str(video_track)])
+    else:
+        inputs = []
+        for c in rendered_clips:
+            inputs.extend(["-i", str(c)])
+        filter_parts = []
+        last_label = "[0:v]"
+        offset = 0.0
+        for i in range(1, len(rendered_clips)):
+            prev_dur = float(scenes[i - 1]["effective_duration"])
+            trans = scenes[i].get("transition", "fade")
+            xfade_dur = 0.35 if trans != "none" and prev_dur > 1.0 else 0.0
+            offset += max(0.1, prev_dur - xfade_dur)
+            out_label = f"[v{i}]"
+            if xfade_dur > 0:
+                t_name = (
+                    trans
+                    if trans in {"fade", "wipeleft", "wiperight", "dissolve", "slideup"}
+                    else "fade"
+                )
+                filter_parts.append(
+                    f"{last_label}[{i}:v]xfade=transition={t_name}:duration={xfade_dur:.3f}:offset={offset:.3f}{out_label}"
+                )
+            else:
+                filter_parts.append(f"{last_label}[{i}:v]concat=n=2:v=1:a=0{out_label}")
+            last_label = out_label
+        await run_cmd(
+            [
+                "ffmpeg", "-y", *inputs,
+                "-filter_complex", ";".join(filter_parts),
+                "-map", last_label, "-c:v", "libx264", "-crf", "18", "-preset", "fast",
+                "-pix_fmt", "yuv420p", str(video_track),
+            ]
+        )
+
+    vid_info = await probe_media(str(video_track))
+    total_dur = float(vid_info["format"]["duration"])
+
+    await log_fn("stage_audio", "Mixing voice & music (-14 LUFS sidechain ducked)", {})
+    voice_list = project_dir / "voice_concat.txt"
+    voice_list.write_text("\n".join([f"file '{p.resolve()}'" for p in voice_segments]), encoding="utf-8")
+    voice_full = project_dir / "voice_full.wav"
+    await run_cmd(
+        ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(voice_list), "-c", "copy", str(voice_full)]
+    )
+
+    music_full = project_dir / "music_full.wav"
+    if not skip_generation or not music_full.exists():
+        await router.execute_with_failover(
+            "music",
+            lambda ep: generate_music_bed(
+                ep, timeline.get("music_prompt", "cinematic score"), total_dur + 1.0, str(music_full)
+            ),
+            log_fn,
+        )
+
+    v_gain = float(timeline.get("voice_gain", 1.0))
+    m_gain = float(timeline.get("music_gain", 0.22))
+    mixed_audio = project_dir / "mixed_audio.wav"
+    await run_cmd(
+        [
+            "ffmpeg", "-y", "-i", str(voice_full), "-i", str(music_full),
+            "-filter_complex",
+            f"[0:a]volume={v_gain:.2f}[vo];"
+            f"[1:a]atrim=0:{total_dur:.3f},volume={m_gain:.2f}[bg];"
+            f"[bg][vo]sidechaincompress=threshold=0.03:ratio=4:attack=20:release=250[ducked];"
+            f"[vo][ducked]amix=inputs=2:duration=first:dropout_transition=2,loudnorm=I=-14:TP=-1.5:LRA=11[aout]",
+            "-map", "[aout]", "-ar", "44100", "-ac", "2", str(mixed_audio),
+        ]
+    )
+
+    srt_path = project_dir / "captions.srt"
+    write_srt(scenes, str(srt_path))
+    pre_fps = project_dir / "master_base.mp4"
+    burn_subs = timeline.get("burn_subtitles", True)
+    vf_final = []
+    if burn_subs and srt_path.stat().st_size > 0:
+        escaped_srt = str(srt_path.resolve()).replace("\\", "/").replace(":", "\\:")
+        vf_final.append(
+            f"subtitles='{escaped_srt}':force_style='FontName={subtitle_font_name()},FontSize=16,PrimaryColour=&H00FFFFFF,"
+            f"OutlineColour=&H80000000,BorderStyle=3,Outline=1,Shadow=0,MarginV=48'"
+        )
+
+    cmd_mux = ["ffmpeg", "-y", "-i", str(video_track), "-i", str(mixed_audio)]
+    if vf_final:
+        cmd_mux.extend(["-vf", ",".join(vf_final)])
+    cmd_mux.extend(
+        [
+            "-c:v", "libx264", "-crf", "17", "-preset", "medium", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k", "-shortest", str(pre_fps),
+        ]
+    )
+    await run_cmd(cmd_mux)
+
+    final_mp4 = project_dir / "final_output.mp4"
+    await interpolate_fps_if_needed(str(pre_fps), str(final_mp4), fps)
+
+    final_probe = await probe_media(str(final_mp4))
+    await log_fn(
+        "stage_verified",
+        f"Master complete: {total_dur:.2f}s @ {width}x{height} {fps}fps",
+        {"duration": total_dur, "resolution": f"{width}x{height}", "fps": fps},
+    )
+
+    timeline["scenes"] = scenes
+    timeline["output_url"] = f"/workspace/{project_dir.name}/final_output.mp4"
+    timeline["probe"] = final_probe["format"]
+    timeline["streams"] = [
+        {"codec_type": s.get("codec_type"), "codec_name": s.get("codec_name"),
+         "width": s.get("width"), "height": s.get("height"), "r_frame_rate": s.get("r_frame_rate")}
+        for s in final_probe.get("streams", [])
+    ]
+    (project_dir / "project.json").write_text(json.dumps(timeline, indent=2), encoding="utf-8")
+    return timeline
