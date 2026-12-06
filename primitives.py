@@ -231,6 +231,70 @@ def _title_card(prompt: str, out_path: str, width: int, height: int) -> str:
     return out_path
 
 
+_ARABIC_RANGES = (
+    ("\u0600", "\u06ff"),
+    ("\u0750", "\u077f"),
+    ("\u08a0", "\u08ff"),
+    ("\ufb50", "\ufdff"),
+    ("\ufe70", "\ufeff"),
+)
+
+
+def has_arabic(text: str) -> bool:
+    return any(lo <= ch <= hi for ch in text for lo, hi in _ARABIC_RANGES)
+
+
+def strip_arabic(text: str) -> str:
+    out = "".join(" " if any(lo <= ch <= hi for lo, hi in _ARABIC_RANGES) else ch for ch in text)
+    return " ".join(out.split())
+
+
+async def translate_to_english(text: str) -> str:
+    """The image models are trained on English. Arabic subject text leaves them
+    with nothing but the English style tail, so they invent a picture. Translate
+    the subject first; two keyless endpoints, and an empty string if both fail."""
+    text = (text or "").strip()
+    if not text or not has_arabic(text):
+        return text
+    headers = {"user-agent": "Mozilla/5.0 (realzawy-studio)"}
+    try:
+        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+            r = await client.get(
+                "https://translate.googleapis.com/translate_a/single",
+                params={"client": "gtx", "sl": "auto", "tl": "en", "dt": "t", "q": text},
+                headers=headers,
+            )
+            r.raise_for_status()
+            data = r.json()
+            out = "".join(seg[0] for seg in (data[0] or []) if seg and seg[0])
+            if out.strip() and not has_arabic(out):
+                return out.strip()
+    except Exception:
+        pass
+    try:
+        async with httpx.AsyncClient(timeout=25.0, follow_redirects=True) as client:
+            prompt = "Translate this Arabic description into English. Reply with the English translation only: " + text
+            r = await client.get(f"https://text.pollinations.ai/{quote(prompt)}", headers=headers)
+            r.raise_for_status()
+            out = r.text.strip().split("\n")[0].strip()
+            if out and not has_arabic(out):
+                return out[:400]
+    except Exception:
+        pass
+    return ""
+
+
+def english_visual_prompt(prompt: str) -> str:
+    """Whatever happens, the image model never sees Arabic."""
+    if not has_arabic(prompt):
+        return prompt
+    cleaned = strip_arabic(prompt)
+    letters = sum(1 for ch in cleaned if ch.isalpha())
+    if letters < 6:
+        return "cinematic scene, atmospheric light, " + cleaned
+    return cleaned
+
+
 async def _openverse_image(prompt: str, out_path: str, width: int, height: int, seed: int) -> str:
     """Real photography, keyless, licence-safe (CC0 / public domain only)."""
     kw = _keywords(prompt, 5) or ["abstract", "light"]
@@ -281,6 +345,7 @@ async def generate_image_asset(
     ep, prompt: str, out_path: str, width: int, height: int
 ) -> str:
     w, h = snap_dims_32(width, height)
+    prompt = english_visual_prompt(prompt)
     if ep.name == "pollinations-flux":
         seed = stable_seed(prompt) % 999999
         url = f"{ep.url}{quote(prompt)}?width={w}&height={h}&nologo=true&seed={seed}&model=flux"
