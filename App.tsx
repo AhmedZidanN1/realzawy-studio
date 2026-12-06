@@ -11,6 +11,19 @@ import {
   TimelineProject,
 } from "./renderer";
 
+
+const STATUS_WORDS: Record<string, string> = {
+  completed: "تم",
+  running: "قيد التنفيذ",
+  queued: "في الانتظار",
+  failed: "لم يكتمل",
+};
+
+function statusWord(status?: string) {
+  if (!status) return "جاهز";
+  return STATUS_WORDS[status] || "جاهز";
+}
+
 function App() {
   const [tab, setTab] = useState<"create" | "edit">("create");
   const [projects, setProjects] = useState<any[]>([]);
@@ -101,10 +114,10 @@ function App() {
         await refreshList();
         return;
       }
-      setKeyError("That key was not accepted.");
+      setKeyError("المفتاح غير صحيح.");
     } catch (err) {
-      if (err instanceof UnauthorizedError) setKeyError("That key was not accepted.");
-      else setKeyError("Could not reach the studio server.");
+      if (err instanceof UnauthorizedError) setKeyError("المفتاح غير صحيح.");
+      else setKeyError("تعذّر الوصول إلى الخادم.");
     }
     setAccessKey(previous);
   };
@@ -128,11 +141,11 @@ function App() {
             <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-fuchsia-600 via-violet-500 to-sky-400 shadow-lg shadow-fuchsia-600/30" />
             <div>
               <div className="text-sm font-bold tracking-[0.14em]">REALZAWY</div>
-              <div className="text-[11px] text-zinc-500">Private studio access</div>
+              <div className="text-[11px] text-zinc-500">دخول خاص للاستوديو</div>
             </div>
           </div>
           <label className="block text-[11px] uppercase tracking-[0.18em] text-zinc-400">
-            Access key
+            مفتاح الدخول
           </label>
           <div className="flex items-center gap-2 bg-zinc-900/90 border border-white/10 rounded-xl px-3 py-2">
             <KeyRound className="w-4 h-4 text-zinc-500" />
@@ -140,7 +153,7 @@ function App() {
               autoFocus
               value={keyInput}
               onChange={(e) => setKeyInput(e.target.value)}
-              placeholder="Paste your key"
+              placeholder="الصق المفتاح هنا"
               className="flex-1 bg-transparent text-sm text-white placeholder-zinc-600 focus:outline-none"
             />
           </div>
@@ -149,7 +162,7 @@ function App() {
             type="submit"
             className="w-full py-2.5 rounded-xl bg-gradient-to-r from-fuchsia-600 via-violet-600 to-sky-600 text-xs font-semibold text-white hover:brightness-110 transition"
           >
-            Enter Studio
+            دخول الاستوديو
           </button>
         </form>
       </div>
@@ -176,7 +189,7 @@ function App() {
                 : "text-zinc-400 hover:text-white"
             }`}
           >
-            <Wand2 className="w-3.5 h-3.5" /> Create
+            <Wand2 className="w-3.5 h-3.5" /> إنشاء
           </button>
           <button
             onClick={() => setTab("edit")}
@@ -186,12 +199,12 @@ function App() {
                 : "text-zinc-400 hover:text-white"
             }`}
           >
-            <SlidersHorizontal className="w-3.5 h-3.5" /> Edit
+            <SlidersHorizontal className="w-3.5 h-3.5" /> تعديل
           </button>
         </nav>
 
         <div className="text-[11px] font-mono text-zinc-400">
-          {activeDetail?.status ? activeDetail.status.toUpperCase() : "READY"}
+          {statusWord(activeDetail?.status)}
         </div>
       </header>
 
