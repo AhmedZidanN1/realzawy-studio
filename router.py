@@ -1,0 +1,188 @@
+import os
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Awaitable
+
+
+@dataclass
+class ProviderEndpoint:
+    name: str
+    modality: str          # "llm" | "image" | "video" | "tts" | "music"
+    tier: str              # "free" | "local" | "paid"
+    priority: int
+    url: str
+    api_key_env: str
+    model: str
+    cooldown_until: float = 0.0
+    failures: int = 0
+    ok_count: int = 0
+    last_error: str = ""
+
+    def is_available(self) -> bool:
+        if time.time() < self.cooldown_until:
+            return False
+        if self.tier != "local" and self.api_key_env and not os.getenv(self.api_key_env):
+            return False
+        return True
+
+    def public_state(self) -> dict:
+        return {
+            "name": self.name,
+            "modality": self.modality,
+            "tier": self.tier,
+            "available": self.is_available(),
+            "cooling_down_for": max(0.0, round(self.cooldown_until - time.time(), 1)),
+            "failures": self.failures,
+            "successes": self.ok_count,
+            "last_error": self.last_error,
+        }
+
+
+class FreeTierRouter:
+    """
+    Rotates across free-tier hosted endpoints first, retries on transient errors,
+    places failing providers on exponential cooldown, and falls back seamlessly
+    to local/procedural synthesis so jobs complete autonomously without error.
+    """
+
+    def __init__(self):
+        self.endpoints: list[ProviderEndpoint] = [
+            # --- LLM Storyboard & Direction (Free Tiers First) ---
+            ProviderEndpoint(
+                "groq-llama-3.3-70b", "llm", "free", 1,
+                "https://api.groq.com/openai/v1/chat/completions", "GROQ_API_KEY",
+                "llama-3.3-70b-versatile"
+            ),
+            ProviderEndpoint(
+                "openrouter-llama-free", "llm", "free", 2,
+                "https://openrouter.ai/api/v1/chat/completions", "OPENROUTER_API_KEY",
+                "meta-llama/llama-3.3-70b-instruct:free"
+            ),
+            ProviderEndpoint(
+                "hf-qwen-72b", "llm", "free", 3,
+                "https://router.huggingface.co/hf-inference/models/Qwen/Qwen2.5-72B-Instruct/v1/chat/completions",
+                "HF_TOKEN", "Qwen/Qwen2.5-72B-Instruct"
+            ),
+            ProviderEndpoint(
+                "realzawy-local-director", "llm", "local", 99,
+                "local://director", "", "rule-director-v2"
+            ),
+
+            # --- Image Keyframe Models (Free Tiers First) ---
+            ProviderEndpoint(
+                "pollinations-flux", "image", "free", 1,
+                "https://image.pollinations.ai/prompt/", "", "flux"
+            ),
+            ProviderEndpoint(
+                "hf-flux-schnell", "image", "free", 2,
+                "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell",
+                "HF_TOKEN", "FLUX.1-schnell"
+            ),
+            ProviderEndpoint(
+                "hf-sdxl-base", "image", "free", 3,
+                "https://router.huggingface.co/hf-inference/models/stabilityai/stable-diffusion-xl-base-1.0",
+                "HF_TOKEN", "sdxl-base-1.0"
+            ),
+            ProviderEndpoint(
+                "realzawy-shader-keyframe", "image", "local", 99,
+                "local://shader-frame", "", "oklch-atmosphere-v2"
+            ),
+
+            # --- Video Motion Models (Free Tiers First) ---
+            ProviderEndpoint(
+                "hf-ltx-video", "video", "free", 1,
+                "https://router.huggingface.co/hf-inference/models/Lightricks/LTX-Video",
+                "HF_TOKEN", "Lightricks/LTX-Video"
+            ),
+            ProviderEndpoint(
+                "hf-wan-2-1-t2v", "video", "free", 2,
+                "https://router.huggingface.co/hf-inference/models/Wan-AI/Wan2.1-T2V-1.3B",
+                "HF_TOKEN", "Wan-AI/Wan2.1-T2V-1.3B"
+            ),
+            ProviderEndpoint(
+                "realzawy-camera-motion", "video", "local", 99,
+                "local://motion-ffmpeg", "", "zoompan-cinema-v2"
+            ),
+
+            # --- Voiceover / TTS Models (Free Tiers First) ---
+            ProviderEndpoint(
+                "edge-neural-tts", "tts", "free", 1,
+                "local://edge-tts", "", "en-US-AndrewMultilingualNeural"
+            ),
+            ProviderEndpoint(
+                "hf-kokoro-82m", "tts", "free", 2,
+                "https://router.huggingface.co/hf-inference/models/hexgrad/Kokoro-82M",
+                "HF_TOKEN", "Kokoro-82M"
+            ),
+            ProviderEndpoint(
+                "realzawy-voice-align", "tts", "local", 99,
+                "local://voice-align", "", "wav-sync-v1"
+            ),
+
+            # --- Music & Score Models (Free Tiers First) ---
+            ProviderEndpoint(
+                "hf-musicgen-small", "music", "free", 1,
+                "https://router.huggingface.co/hf-inference/models/facebook/musicgen-small",
+                "HF_TOKEN", "facebook/musicgen-small"
+            ),
+            ProviderEndpoint(
+                "realzawy-harmonic-synth", "music", "local", 99,
+                "local://synth-bed", "", "fm-cinema-pad-v2"
+            ),
+        ]
+        self._rr: dict[str, int] = {}
+
+    def candidates(self, modality: str) -> list[ProviderEndpoint]:
+        pool = [e for e in self.endpoints if e.modality == modality and e.is_available()]
+        pool.sort(
+            key=lambda e: (
+                0 if e.tier == "free" else (1 if e.tier == "local" else 2),
+                e.priority,
+                e.failures,
+            )
+        )
+        free_pool = [e for e in pool if e.tier == "free"]
+        non_free = [e for e in pool if e.tier != "free"]
+        if len(free_pool) > 1:
+            idx = self._rr.get(modality, 0) % len(free_pool)
+            self._rr[modality] = idx + 1
+            free_pool = free_pool[idx:] + free_pool[:idx]
+        return free_pool + non_free
+
+    async def execute_with_failover(
+        self,
+        modality: str,
+        runner: Callable[[ProviderEndpoint], Awaitable[Any]],
+        log_fn: Callable[[str, str, dict], Awaitable[None]],
+    ) -> tuple[Any, str]:
+        last_err: Exception | None = None
+        for ep in self.candidates(modality):
+            try:
+                await log_fn(
+                    "route_attempt",
+                    f"[{modality.upper()}] Trying {ep.name} ({ep.tier})",
+                    {"provider": ep.name, "modality": modality},
+                )
+                result = await runner(ep)
+                ep.failures = max(0, ep.failures - 1)
+                ep.ok_count += 1
+                await log_fn(
+                    "route_ok",
+                    f"[{modality.upper()}] Succeeded with {ep.name}",
+                    {"provider": ep.name, "modality": modality},
+                )
+                return result, ep.name
+            except Exception as exc:
+                last_err = exc
+                ep.failures += 1
+                ep.last_error = str(exc)[:240]
+                ep.cooldown_until = time.time() + min(120, 8 * (2 ** min(ep.failures, 4)))
+                await log_fn(
+                    "route_failover",
+                    f"[{modality.upper()}] {ep.name} failed ({str(exc)[:120]}); rotating source",
+                    {"provider": ep.name, "modality": modality},
+                )
+        raise RuntimeError(f"All providers failed for {modality}: {last_err}")
+
+    def snapshot(self) -> list[dict]:
+        return [e.public_state() for e in self.endpoints]
