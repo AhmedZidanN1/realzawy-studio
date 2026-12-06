@@ -248,10 +248,10 @@ export const CreateTab: React.FC<CreateTabProps> = ({
                 <Loader2 className="w-6 h-6 text-fuchsia-300 animate-spin" />
               </div>
               <p className="text-sm font-semibold text-white tracking-wide">
-                Synthesizing on Realzawy Server…
+                Making your reel…
               </p>
               <p className="text-xs text-zinc-400 max-w-sm">
-                Safe to close this tab — rendering continues autonomously in the background with automatic provider failover.
+                You can close this tab. It keeps working.
               </p>
             </div>
           ) : (
