@@ -40,6 +40,11 @@ def snap_frames_8n1(seconds: float, fps: int = 24) -> int:
 
 
 async def run_cmd(cmd: list[str], cwd: str | None = None) -> tuple[str, str]:
+    # Cap encoder threads. A container that reports many host cores makes x264
+    # spawn one thread per core, and its frame buffers then blow a small
+    # instance's memory limit mid-render.
+    if cmd and cmd[0] == "ffmpeg" and "-threads" not in cmd:
+        cmd = cmd[:-1] + ["-threads", "2"] + cmd[-1:]
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         cwd=cwd,
@@ -218,7 +223,8 @@ async def generate_video_clip(
                     [
                         "ffmpeg", "-y", "-i", raw_mp4, "-t", f"{duration:.3f}",
                         "-vf", f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},fps={fps},format=yuv420p",
-                        "-c:v", "libx264", "-crf", "18", "-preset", "fast", out_path,
+                        "-c:v", "libx264", "-crf", "18", "-preset", "fast",
+                        "-threads", "2", "-x264-params", "threads=2", out_path,
                     ]
                 )
                 return out_path
@@ -244,7 +250,8 @@ async def generate_video_clip(
         [
             "ffmpeg", "-y", "-loop", "1", "-i", keyframe_path,
             "-t", f"{duration:.3f}", "-vf", vf,
-            "-c:v", "libx264", "-crf", "18", "-preset", "fast", out_path,
+            "-c:v", "libx264", "-crf", "18", "-preset", "fast",
+            "-threads", "2", "-x264-params", "threads=2", out_path,
         ]
     )
     return out_path
@@ -341,7 +348,7 @@ async def interpolate_fps_if_needed(in_mp4: str, out_mp4: str, target_fps: int) 
             [
                 "ffmpeg", "-y", "-framerate", str(target_fps), "-i", f"{frames_out}/%08d.png",
                 "-i", in_mp4, "-map", "0:v", "-map", "1:a?", "-c:v", "libx264", "-crf", "17",
-                "-pix_fmt", "yuv420p", "-c:a", "copy", out_mp4,
+                "-pix_fmt", "yuv420p", "-c:a", "copy", "-threads", "2", out_mp4,
             ]
         )
         return out_mp4
