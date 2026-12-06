@@ -1,0 +1,326 @@
+import os
+import json
+import uuid
+import time
+import asyncio
+from pathlib import Path
+import aiosqlite
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+from router import FreeTierRouter
+from pipeline import plan_storyboard, render_timeline_project
+
+ROOT = Path(__file__).resolve().parent.parent
+WORKSPACE = Path(os.getenv("DATA_DIR") or (ROOT / "workspace"))
+WORKSPACE.mkdir(parents=True, exist_ok=True)
+DB_PATH = WORKSPACE / "studio.db"
+FRONTEND_DIST = Path(os.getenv("UI_DIST") or (ROOT / "frontend" / "dist"))
+
+def _load_access_key() -> str:
+    key = (os.getenv("ACCESS_KEY") or "").strip()
+    if key:
+        return key
+    key_file = WORKSPACE / "access_key.txt"
+    if key_file.exists():
+        existing = key_file.read_text(encoding="utf-8").strip()
+        if existing:
+            return existing
+    generated = uuid.uuid4().hex[:12]
+    key_file.write_text(generated, encoding="utf-8")
+    return generated
+
+ACCESS_KEY = _load_access_key()
+
+app = FastAPI(title="Realzawy Autonomous Visual Studio")
+app.add_middleware(
+    CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]
+)
+app.mount("/workspace", StaticFiles(directory=str(WORKSPACE)), name="workspace")
+
+router = FreeTierRouter()
+active_tasks: dict[str, asyncio.Task] = {}
+
+PUBLIC_PATHS = {"/", "/index.html", "/favicon.ico", "/api/health", "/manifest.webmanifest"}
+
+
+@app.middleware("http")
+async def access_gate(request: Request, call_next):
+    path = request.url.path
+    if path in PUBLIC_PATHS or path.startswith("/assets/"):
+        return await call_next(request)
+    if not ACCESS_KEY:
+        return await call_next(request)
+    supplied = request.headers.get("x-access-key") or request.query_params.get("key") or ""
+    if supplied != ACCESS_KEY:
+        return JSONResponse({"detail": "access key required"}, status_code=401)
+    return await call_next(request)
+
+
+class CreateJobRequest(BaseModel):
+    prompt: str
+    duration: int = 15
+    aspect: str = "9:16"
+    fps: int = 30
+
+
+class UpdateTimelineRequest(BaseModel):
+    timeline: dict
+
+
+async def init_db():
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS projects (
+                id TEXT PRIMARY KEY,
+                prompt TEXT,
+                status TEXT,
+                created_at REAL,
+                updated_at REAL,
+                timeline_json TEXT,
+                error TEXT
+            )
+            """
+        )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS audit_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id TEXT,
+                ts REAL,
+                event TEXT,
+                message TEXT,
+                meta_json TEXT
+            )
+            """
+        )
+        await db.commit()
+
+
+@app.on_event("startup")
+async def on_startup():
+    await init_db()
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT id, prompt, timeline_json FROM projects WHERE status IN ('queued', 'running')"
+        ) as cur:
+            rows = await cur.fetchall()
+            for pid, prompt, tjson in rows:
+                cfg = json.loads(tjson) if tjson else {}
+                has_scenes = bool(cfg.get("scenes"))
+                active_tasks[pid] = asyncio.create_task(
+                    run_creation_worker(pid, prompt, cfg, re_render_only=has_scenes)
+                )
+
+
+async def append_log(project_id: str, event: str, message: str, meta: dict):
+    now = time.time()
+    pdir = WORKSPACE / project_id
+    pdir.mkdir(parents=True, exist_ok=True)
+    with open(pdir / "audit.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps({"ts": now, "event": event, "message": message, "meta": meta}) + "\n")
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT INTO audit_logs (project_id, ts, event, message, meta_json) VALUES (?, ?, ?, ?, ?)",
+            (project_id, now, event, message, json.dumps(meta)),
+        )
+        await db.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+        await db.commit()
+
+
+async def run_creation_worker(
+    project_id: str, prompt: str, config: dict, re_render_only: bool = False
+):
+    pdir = WORKSPACE / project_id
+    pdir.mkdir(parents=True, exist_ok=True)
+
+    async def log_fn(ev: str, msg: str, meta: dict):
+        await append_log(project_id, ev, msg, meta)
+
+    try:
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute(
+                "UPDATE projects SET status = 'running', updated_at = ? WHERE id = ?",
+                (time.time(), project_id),
+            )
+            await db.commit()
+
+        if re_render_only and config.get("scenes"):
+            timeline = config
+            await log_fn("rerender_start", "Re-rendering edited timeline on server", {})
+        else:
+            await log_fn("plan_start", f"Directing concept: {prompt[:80]}", {})
+            timeline = await plan_storyboard(
+                router,
+                prompt,
+                int(config.get("duration", 15)),
+                config.get("aspect", "9:16"),
+                log_fn,
+            )
+            timeline["fps"] = int(config.get("fps", 30))
+
+        final_timeline = await render_timeline_project(
+            router, pdir, timeline, log_fn, skip_generation=re_render_only
+        )
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute(
+                "UPDATE projects SET status = 'completed', updated_at = ?, timeline_json = ? WHERE id = ?",
+                (time.time(), json.dumps(final_timeline), project_id),
+            )
+            await db.commit()
+    except Exception as exc:
+        await append_log(project_id, "job_error", str(exc), {})
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute(
+                "UPDATE projects SET status = 'failed', updated_at = ?, error = ? WHERE id = ?",
+                (time.time(), str(exc), project_id),
+            )
+            await db.commit()
+
+
+async def keep_awake_loop():
+    """While a render is in flight, keep the hosting instance from idling out.
+
+    Free instances sleep after a period with no inbound traffic; a background
+    asyncio task does not count as traffic, so the job itself pings the public
+    URL. It stops pinging as soon as nothing is running.
+    """
+    import httpx
+
+    base = (os.getenv("PUBLIC_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").rstrip("/")
+    if not base:
+        return
+    while True:
+        await asyncio.sleep(240)
+        try:
+            async with aiosqlite.connect(DB_PATH) as db:
+                async with db.execute(
+                    "SELECT COUNT(*) FROM projects WHERE status IN ('queued', 'running')"
+                ) as cur:
+                    row = await cur.fetchone()
+            if row and row[0]:
+                async with httpx.AsyncClient(timeout=20.0) as client:
+                    await client.get(f"{base}/api/health")
+        except Exception:
+            pass
+
+
+@app.on_event("startup")
+async def _start_keepawake():
+    asyncio.create_task(keep_awake_loop())
+
+
+@app.get("/api/health")
+async def health():
+    return {
+        "status": "ok",
+        "service": "realzawy-studio",
+        "version": "1.0.0",
+        "projects": len(active_tasks),
+        "time": time.time(),
+    }
+
+
+@app.get("/api/providers")
+async def providers():
+    return {"providers": router.snapshot()}
+
+
+@app.post("/api/projects")
+async def create_project(req: CreateJobRequest):
+    pid = uuid.uuid4().hex[:12]
+    now = time.time()
+    cfg = {"duration": req.duration, "aspect": req.aspect, "fps": req.fps}
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT INTO projects (id, prompt, status, created_at, updated_at, timeline_json) VALUES (?, ?, 'queued', ?, ?, ?)",
+            (pid, req.prompt, now, now, json.dumps(cfg)),
+        )
+        await db.commit()
+    active_tasks[pid] = asyncio.create_task(
+        run_creation_worker(pid, req.prompt, cfg, re_render_only=False)
+    )
+    return {"id": pid, "status": "queued"}
+
+
+@app.get("/api/projects")
+async def list_projects():
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT id, prompt, status, created_at, updated_at, timeline_json FROM projects ORDER BY created_at DESC LIMIT 40"
+        ) as cur:
+            rows = await cur.fetchall()
+            return [
+                {
+                    "id": r[0],
+                    "prompt": r[1],
+                    "status": r[2],
+                    "created_at": r[3],
+                    "updated_at": r[4],
+                    "timeline": json.loads(r[5]) if r[5] else {},
+                }
+                for r in rows
+            ]
+
+
+@app.get("/api/projects/{project_id}")
+async def get_project(project_id: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT id, prompt, status, created_at, updated_at, timeline_json, error FROM projects WHERE id = ?",
+            (project_id,),
+        ) as cur:
+            row = await cur.fetchone()
+            if not row:
+                raise HTTPException(404, "Project not found")
+        async with db.execute(
+            "SELECT ts, event, message, meta_json FROM audit_logs WHERE project_id = ? ORDER BY id ASC",
+            (project_id,),
+        ) as cur:
+            logs = [
+                {"ts": l[0], "event": l[1], "message": l[2], "meta": json.loads(l[3])}
+                for l in await cur.fetchall()
+            ]
+    return {
+        "id": row[0],
+        "prompt": row[1],
+        "status": row[2],
+        "created_at": row[3],
+        "updated_at": row[4],
+        "timeline": json.loads(row[5]) if row[5] else {},
+        "error": row[6],
+        "logs": logs,
+    }
+
+
+@app.post("/api/projects/{project_id}/render")
+async def render_edited_project(project_id: str, req: UpdateTimelineRequest):
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute("SELECT prompt FROM projects WHERE id = ?", (project_id,)) as cur:
+            row = await cur.fetchone()
+            if not row:
+                raise HTTPException(404, "Project not found")
+        await db.execute(
+            "UPDATE projects SET status = 'queued', updated_at = ?, timeline_json = ? WHERE id = ?",
+            (time.time(), json.dumps(req.timeline), project_id),
+        )
+        await db.commit()
+    active_tasks[project_id] = asyncio.create_task(
+        run_creation_worker(project_id, row[0], req.timeline, re_render_only=True)
+    )
+    return {"id": project_id, "status": "queued"}
+
+
+if FRONTEND_DIST.exists():
+    app.mount("/", StaticFiles(directory=str(FRONTEND_DIST), html=True), name="ui")
+else:
+    @app.get("/")
+    async def root_placeholder():
+        return {
+            "service": "realzawy-studio",
+            "note": "frontend build not present; run npm run build in frontend/",
+            "api": "/api/projects",
+          }
