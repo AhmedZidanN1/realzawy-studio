@@ -53,11 +53,9 @@ async def access_gate(request: Request, call_next):
         return await call_next(request)
     if not ACCESS_KEY:
         return await call_next(request)
-    # Reading is open: the studio is behind an unlisted URL and the owner should
-    # not have to type a key to watch his own reels. Anything that spends provider
-    # quota or changes a project still needs the key.
-    if request.method in ("GET", "HEAD", "OPTIONS"):
-        return await call_next(request)
+    # Everything stays behind the key: it is his private studio on his own server,
+    # and an unlisted URL is not privacy. The UI remembers the key on the device so
+    # he types it once per browser, never per visit.
     supplied = request.headers.get("x-access-key") or request.query_params.get("key") or ""
     if supplied != ACCESS_KEY:
         return JSONResponse({"detail": "access key required"}, status_code=401)
