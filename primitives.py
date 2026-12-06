@@ -40,11 +40,29 @@ def snap_frames_8n1(seconds: float, fps: int = 24) -> int:
 
 
 async def run_cmd(cmd: list[str], cwd: str | None = None) -> tuple[str, str]:
-    # Cap encoder threads. A container that reports many host cores makes x264
-    # spawn one thread per core, and its frame buffers then blow a small
-    # instance's memory limit mid-render.
-    if cmd and cmd[0] == "ffmpeg" and "-threads" not in cmd:
-        cmd = cmd[:-1] + ["-threads", "2"] + cmd[-1:]
+    # Keep the encoder inside a small instance's memory budget. x264 sizes its
+    # frame buffers from the thread count and lookahead, so on a container that
+    # reports many host cores a plain 1080p encode can take several hundred MB
+    # and get the instance killed mid-render. One thread, no lookahead.
+    if cmd and cmd[0] == "ffmpeg":
+        cleaned: list[str] = []
+        skip = 0
+        for token in cmd:
+            if skip:
+                skip -= 1
+                continue
+            if token in ("-threads", "-x264-params", "-filter_threads"):
+                skip = 1
+                continue
+            cleaned.append(token)
+        cmd = cleaned
+        extra = ["-threads", "1"]
+        if "libx264" in cmd:
+            extra += [
+                "-x264-params",
+                "threads=1:sync-lookahead=0:rc-lookahead=0:bframes=0:ref=1",
+            ]
+        cmd = cmd[:-1] + extra + cmd[-1:]
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         cwd=cwd,
