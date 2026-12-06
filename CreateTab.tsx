@@ -172,24 +172,15 @@ export const CreateTab: React.FC<CreateTabProps> = ({
           <SpatialStage3D active={Boolean(isRunning)} energy={isRunning ? 1 : 0.55} />
 
           {outputUrl ? (
-            <div className="relative z-10 flex flex-col items-center gap-3">
-              <video
-                key={outputUrl}
-                src={outputUrl}
-                controls
-                autoPlay
-                loop
-                playsInline
-                className="max-h-[480px] w-auto rounded-2xl shadow-2xl border border-white/10"
-              />
-              <a
-                href={outputUrl}
-                download={`realzawy_${activeProject?.id || "reel"}.mp4`}
-                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white flex items-center gap-1.5 transition"
-              >
-                <Download className="w-3.5 h-3.5" /> Download this reel
-              </a>
-            </div>
+            <video
+              key={outputUrl}
+              src={outputUrl}
+              controls
+              autoPlay
+              loop
+              playsInline
+              className="relative z-10 max-h-[520px] w-auto rounded-2xl shadow-2xl border border-white/10"
+            />
           ) : isRunning ? (
             <div className="relative z-10 flex flex-col items-center gap-3 text-center px-6">
               <div className="w-12 h-12 rounded-2xl bg-fuchsia-500/20 border border-fuchsia-400/40 flex items-center justify-center backdrop-blur-md">
@@ -217,12 +208,21 @@ export const CreateTab: React.FC<CreateTabProps> = ({
           )}
 
           {outputUrl && (
-            <button
-              onClick={onOpenInEditor}
-              className="z-20 absolute top-4 right-4 px-4 py-2 rounded-2xl bg-white/10 hover:bg-fuchsia-500 text-white backdrop-blur-xl border border-white/15 text-xs font-semibold transition flex items-center gap-1.5 shadow-lg"
-            >
-              Edit Cut <ArrowUpRight className="w-3.5 h-3.5" />
-            </button>
+            <div className="z-20 absolute top-4 right-4 flex items-center gap-2">
+              <a
+                href={outputUrl}
+                download={`realzawy_${activeProject?.id || "reel"}.mp4`}
+                className="px-4 py-2 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition flex items-center gap-1.5 shadow-lg"
+              >
+                <Download className="w-3.5 h-3.5" /> Download
+              </a>
+              <button
+                onClick={onOpenInEditor}
+                className="px-4 py-2 rounded-2xl bg-white/10 hover:bg-fuchsia-500 text-white backdrop-blur-xl border border-white/15 text-xs font-semibold transition flex items-center gap-1.5 shadow-lg"
+              >
+                Edit Cut <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
           )}
 
           {clips.length > 0 && (
