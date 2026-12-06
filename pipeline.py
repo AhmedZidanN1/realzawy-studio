@@ -15,10 +15,13 @@ from primitives import (
 )
 
 ASPECT_PRESETS = {
-    "9:16": (1080, 1920),
-    "16:9": (1920, 1080),
-    "1:1": (1080, 1080),
-    "4:5": (1080, 1350),
+    # 720-class masters. A 1080p xfade stitch on a 512MB free instance gets the
+    # container OOM-killed partway through; 720p cuts the frame buffers to less
+    # than half and is what Instagram/TikTok re-encode to anyway.
+    "9:16": (720, 1280),
+    "16:9": (1280, 720),
+    "1:1": (720, 720),
+    "4:5": (720, 900),
 }
 
 
@@ -318,7 +321,7 @@ async def render_timeline_project(
                         "ffmpeg", "-y", "-i", str(current_clip), "-i", str(rendered_clips[i]),
                         "-filter_complex",
                         f"[0:v][1:v]xfade=transition={t_name}:duration={xfade_dur:.3f}:offset={offset:.3f}[v]",
-                        "-map", "[v]", "-c:v", "libx264", "-crf", "18", "-preset", "fast",
+                        "-map", "[v]", "-c:v", "libx264", "-crf", "20", "-preset", "ultrafast",
                         "-pix_fmt", "yuv420p", str(step_out),
                     ]
                 )
@@ -328,7 +331,7 @@ async def render_timeline_project(
                     [
                         "ffmpeg", "-y", "-i", str(current_clip), "-i", str(rendered_clips[i]),
                         "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]",
-                        "-map", "[v]", "-c:v", "libx264", "-crf", "18", "-preset", "fast",
+                        "-map", "[v]", "-c:v", "libx264", "-crf", "20", "-preset", "ultrafast",
                         "-pix_fmt", "yuv420p", str(step_out),
                     ]
                 )
