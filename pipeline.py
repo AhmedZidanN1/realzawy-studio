@@ -85,6 +85,17 @@ async def plan_storyboard(
                 beats = [b for b in beats if b.strip()] or clauses
                 while len(beats) < n_scenes:
                     beats.append(beats[-1])
+            # Word slicing leaves a beat ending on "with" or "through"; that reads
+            # as a broken caption, so trim the dangling joiners.
+            _dangling = {"with", "and", "of", "the", "a", "an", "in", "on", "for",
+                         "to", "at", "through", "by", "into", "from"}
+            cleaned_beats = []
+            for b in beats:
+                w = b.split()
+                while len(w) > 1 and w[-1].lower().strip(",.") in _dangling:
+                    w.pop()
+                cleaned_beats.append(" ".join(w) if w else b)
+            beats = cleaned_beats
             # The subject of every frame is the user's whole idea; only framing varies.
             # No people-framings here: a "close detail" or "portrait" prompt makes the
             # image model invent a face when the idea has no person in it.
