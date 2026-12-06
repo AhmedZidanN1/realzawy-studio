@@ -82,14 +82,24 @@ async def plan_storyboard(
                 beats = [b for b in beats if b.strip()] or clauses
                 while len(beats) < n_scenes:
                     beats.append(beats[-1])
+            # The subject of every frame is the user's whole idea; only framing varies.
+            # No people-framings here: a "close detail" or "portrait" prompt makes the
+            # image model invent a face when the idea has no person in it.
+            subject = ", ".join(clauses)
+            person_words = (
+                "person", "people", "man", "woman", "girl", "boy", "child", "kid",
+                "portrait", "face", "character", "selfie", "dancer", "singer",
+            )
+            wants_people = any(w in subject.lower() for w in person_words)
+            guard = "" if wants_people else ", no people, no faces, no portrait"
             shots = [
                 "wide establishing shot, deep depth of field",
-                "low angle close detail, shallow focus",
+                "low angle street-level detail, shallow focus",
                 "slow lateral tracking shot, layered foreground",
                 "aerial wide shot, atmospheric haze",
-                "medium portrait framing, rim light",
+                "medium shot, centered subject, rim light",
                 "macro detail shot, texture and grain",
-                "over-the-shoulder shot, bokeh highlights",
+                "reflections on wet ground, bokeh highlights",
                 "high angle shot, graphic composition",
             ]
             lights = [
@@ -108,8 +118,9 @@ async def plan_storyboard(
                         "id": f"shot_{i+1:02d}",
                         "duration": per_dur,
                         "visual_prompt": (
-                            f"Cinematic film still, {c}, {shots[i % len(shots)]}, "
-                            f"{lights[i % len(lights)]}, 35mm lens, ultra clean frame"
+                            f"{subject}, {shots[i % len(shots)]}, "
+                            f"{lights[i % len(lights)]}, cinematic film still, 35mm lens, "
+                            f"ultra clean frame{guard}"
                         ),
                         "narration": c,
                         "subtitle": c[:64],
