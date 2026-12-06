@@ -7,7 +7,7 @@ RUN npx vite build --outDir dist
 
 FROM python:3.11-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ffmpeg fonts-dejavu-core libsndfile1 ca-certificates \
+    ffmpeg fonts-dejavu-core fonts-noto-core libsndfile1 ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY requirements.txt .
