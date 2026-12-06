@@ -11,6 +11,7 @@ import {
   Compass,
   AlertTriangle,
   Cpu,
+  Download,
 } from "lucide-react";
 import { apiFetch, mediaUrl, sceneLength } from "./renderer";
 import { SpatialStage3D } from "./SpatialStage3D";
@@ -159,7 +160,8 @@ export const CreateTab: React.FC<CreateTabProps> = ({
 
         {projects.length === 0 && (
           <div className="text-xs text-zinc-500 px-2 py-6 text-center">
-            Your generated reels and montages persist here automatically.
+            Reels live here while the server is awake. Free hosting wipes them when
+            the service sleeps, so download each reel when it finishes.
           </div>
         )}
       </div>
@@ -170,15 +172,24 @@ export const CreateTab: React.FC<CreateTabProps> = ({
           <SpatialStage3D active={Boolean(isRunning)} energy={isRunning ? 1 : 0.55} />
 
           {outputUrl ? (
-            <video
-              key={outputUrl}
-              src={outputUrl}
-              controls
-              autoPlay
-              loop
-              playsInline
-              className="relative z-10 max-h-[520px] w-auto rounded-2xl shadow-2xl border border-white/10"
-            />
+            <div className="relative z-10 flex flex-col items-center gap-3">
+              <video
+                key={outputUrl}
+                src={outputUrl}
+                controls
+                autoPlay
+                loop
+                playsInline
+                className="max-h-[480px] w-auto rounded-2xl shadow-2xl border border-white/10"
+              />
+              <a
+                href={outputUrl}
+                download={`realzawy_${activeProject?.id || "reel"}.mp4`}
+                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white flex items-center gap-1.5 transition"
+              >
+                <Download className="w-3.5 h-3.5" /> Download this reel
+              </a>
+            </div>
           ) : isRunning ? (
             <div className="relative z-10 flex flex-col items-center gap-3 text-center px-6">
               <div className="w-12 h-12 rounded-2xl bg-fuchsia-500/20 border border-fuchsia-400/40 flex items-center justify-center backdrop-blur-md">
