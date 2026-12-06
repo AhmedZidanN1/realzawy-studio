@@ -2,15 +2,11 @@ import React, { useState, useEffect, useRef } from "react";
 import anime from "animejs";
 import {
   Sparkles,
-  Clock,
-  Layers,
   CheckCircle2,
   Loader2,
-  Activity,
   ArrowUpRight,
   Compass,
   AlertTriangle,
-  Cpu,
   Download,
 } from "lucide-react";
 import { apiFetch, mediaUrl, sceneLength } from "./renderer";
@@ -30,19 +26,17 @@ interface CreateTabProps {
 }
 
 const ASPECTS = [
-  { id: "9:16", label: "9:16 Reel" },
-  { id: "16:9", label: "16:9 Cinema" },
-  { id: "1:1", label: "1:1 Square" },
-  { id: "4:5", label: "4:5 Portrait" },
+  { id: "9:16", label: "Reel" },
+  { id: "16:9", label: "Cinema" },
+  { id: "1:1", label: "Square" },
+  { id: "4:5", label: "Portrait" },
 ];
 
-const PROVIDER_LABEL: Record<string, string> = {
-  llm: "DIRECTOR",
-  image: "KEYFRAME",
-  video: "MOTION",
-  tts: "VOICE",
-  music: "SCORE",
-};
+const LENGTHS = [
+  { value: 10, label: "Short" },
+  { value: 15, label: "Standard" },
+  { value: 30, label: "Long" },
+];
 
 export const CreateTab: React.FC<CreateTabProps> = ({
   projects,
@@ -56,7 +50,6 @@ export const CreateTab: React.FC<CreateTabProps> = ({
   const [aspect, setAspect] = useState("9:16");
   const [fps, setFps] = useState(30);
   const [submitting, setSubmitting] = useState(false);
-  const [providers, setProviders] = useState<any[]>([]);
   const [savedReels, setSavedReels] = useState<any[]>([]);
   const stageRef = useRef<HTMLDivElement | null>(null);
 
@@ -131,26 +124,6 @@ export const CreateTab: React.FC<CreateTabProps> = ({
     });
   }, []);
 
-  useEffect(() => {
-    let alive = true;
-    const load = async () => {
-      try {
-        const res = await apiFetch("/api/providers");
-        if (!res.ok) return;
-        const data = await res.json();
-        if (alive) setProviders(data.providers || []);
-      } catch {
-        /* transient */
-      }
-    };
-    load();
-    const timer = setInterval(load, 15000);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
-  }, []);
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!prompt.trim() || submitting) return;
@@ -181,9 +154,7 @@ export const CreateTab: React.FC<CreateTabProps> = ({
           <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-zinc-400">
             Vault
           </span>
-          <span className="text-[11px] font-mono text-zinc-500">
-            {projects.length}
-          </span>
+
         </div>
 
         {projects.map((p) => (
@@ -208,21 +179,19 @@ export const CreateTab: React.FC<CreateTabProps> = ({
                 <Loader2 className="w-3.5 h-3.5 text-fuchsia-400 animate-spin shrink-0" />
               )}
             </div>
-            <div className="flex items-center gap-2 text-[11px] font-mono text-zinc-500">
-              <span>{p.timeline?.aspect || "9:16"}</span>
-              <span>/</span>
-              <span>{p.timeline?.fps || 30}fps</span>
-              <span>/</span>
-              <span className="text-zinc-400">{p.status}</span>
+            <div className="text-[11px] text-zinc-500">
+              {p.status === "completed"
+                ? "Ready"
+                : p.status === "failed"
+                ? "Could not finish"
+                : "Being made"}
             </div>
           </button>
         ))}
 
         {projects.length === 0 && (
           <div className="text-xs text-zinc-500 px-2 py-6 text-center">
-            Reels live here while the server is awake. Free hosting wipes them when
-            the service sleeps, so every finished reel is saved to this device
-            automatically.
+            Finished reels save themselves to this device, so nothing is lost.
           </div>
         )}
 
@@ -232,9 +201,7 @@ export const CreateTab: React.FC<CreateTabProps> = ({
               <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-zinc-400">
                 Saved here
               </span>
-              <span className="text-[11px] font-mono text-zinc-500">
-                {savedReels.length}
-              </span>
+
             </div>
             <div className="flex flex-col gap-1.5">
               {savedReels.slice(0, 8).map((r) => (
@@ -249,21 +216,19 @@ export const CreateTab: React.FC<CreateTabProps> = ({
                   className="text-left px-2.5 py-2 rounded-xl bg-white/[0.02] border border-white/[0.05] hover:border-emerald-400/40 hover:bg-emerald-500/5 transition"
                 >
                   <div className="text-[11px] text-zinc-200 truncate">{r.prompt}</div>
-                  <div className="text-[10px] font-mono text-zinc-500">
-                    {r.aspect} / {r.fps}fps / saved {new Date(r.savedAt).toLocaleDateString()}
-                  </div>
+                  <div className="text-[10px] text-zinc-500">Saved on this device</div>
                 </button>
               ))}
             </div>
             <p className="text-[10px] leading-relaxed text-zinc-600 px-1 mt-2">
-              Kept on this device, not on the server. Tap one to reuse its prompt.
+              Tap one to use its words again.
             </p>
           </div>
         )}
       </div>
 
       {/* Center Interactive 3D Viewport + Prompt Dock */}
-      <div className="rz-float lg:col-span-6 flex flex-col gap-4">
+      <div className="rz-float lg:col-span-9 flex flex-col gap-4">
         <div className="relative flex-1 min-h-[420px] rounded-3xl overflow-hidden border border-white/[0.09] bg-gradient-to-b from-[#0C0F1D] via-[#07080E] to-[#050609] flex items-center justify-center shadow-[0_24px_80px_rgba(0,0,0,0.85)]">
           <SpatialStage3D active={Boolean(isRunning)} energy={isRunning ? 1 : 0.55} />
 
@@ -328,7 +293,7 @@ export const CreateTab: React.FC<CreateTabProps> = ({
                   key={c.id || i}
                   style={{ flexGrow: sceneLength(c), minWidth: 46 }}
                   className="h-1.5 rounded-full bg-gradient-to-r from-fuchsia-500/80 to-sky-500/80"
-                  title={`${c.id} · ${sceneLength(c).toFixed(1)}s`}
+                  title=""
                 />
               ))}
             </div>
@@ -362,35 +327,17 @@ export const CreateTab: React.FC<CreateTabProps> = ({
                 ))}
               </select>
 
-              <div className="flex items-center gap-1.5 bg-zinc-900/90 border border-white/10 rounded-xl px-3 py-1.5 text-xs text-zinc-200">
-                <Clock className="w-3.5 h-3.5 text-zinc-400" />
-                <select
-                  value={duration}
-                  onChange={(e) => setDuration(Number(e.target.value))}
-                  className="bg-transparent focus:outline-none"
-                >
-                  {[10, 15, 30, 45, 60].map((s) => (
-                    <option key={s} value={s} className="bg-zinc-900">
-                      {s}s
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="flex items-center gap-1.5 bg-zinc-900/90 border border-white/10 rounded-xl px-3 py-1.5 text-xs text-zinc-200">
-                <Layers className="w-3.5 h-3.5 text-zinc-400" />
-                <select
-                  value={fps}
-                  onChange={(e) => setFps(Number(e.target.value))}
-                  className="bg-transparent focus:outline-none"
-                >
-                  {[24, 30, 60].map((f) => (
-                    <option key={f} value={f} className="bg-zinc-900">
-                      {f} FPS
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <select
+                value={duration}
+                onChange={(e) => setDuration(Number(e.target.value))}
+                className="bg-zinc-900/90 border border-white/10 rounded-xl px-3 py-1.5 text-xs text-zinc-200 focus:outline-none"
+              >
+                {LENGTHS.map((l) => (
+                  <option key={l.value} value={l.value}>
+                    {l.label}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <button
@@ -405,70 +352,6 @@ export const CreateTab: React.FC<CreateTabProps> = ({
         </form>
       </div>
 
-      {/* Right Rail: Persistent Step & Failover Log */}
-      <div className="rz-float lg:col-span-3 flex flex-col gap-3 max-h-[calc(100vh-110px)]">
-        <div className="bg-white/[0.025] backdrop-blur-2xl border border-white/[0.08] rounded-3xl p-4 flex flex-col gap-3 flex-1 min-h-0 shadow-2xl">
-          <div className="flex items-center gap-2 px-1">
-            <Activity className="w-3.5 h-3.5 text-fuchsia-400" />
-            <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-zinc-400">
-              Activity Log
-            </span>
-          </div>
-
-          <div className="flex-1 overflow-y-auto rz-scroll space-y-2 pr-1 font-mono text-[11px]">
-            {(activeProject?.logs || []).map((l: any, i: number) => (
-              <div
-                key={i}
-                className="p-2.5 rounded-xl bg-black/45 border border-white/[0.05]"
-              >
-                <div className="flex items-center justify-between text-zinc-500 mb-0.5">
-                  <span
-                    className={
-                      l.event === "route_failover" || l.event === "job_error"
-                        ? "text-amber-300"
-                        : "text-fuchsia-300"
-                    }
-                  >
-                    {l.event}
-                  </span>
-                  <span>{new Date(l.ts * 1000).toLocaleTimeString()}</span>
-                </div>
-                <div className="text-zinc-300 leading-relaxed break-words">{l.message}</div>
-              </div>
-            ))}
-            {(!activeProject?.logs || activeProject.logs.length === 0) && (
-              <div className="text-xs font-sans text-zinc-500 p-2">
-                Every generation stage, provider rotation, retry, and render verification is saved automatically.
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div className="bg-white/[0.025] backdrop-blur-2xl border border-white/[0.08] rounded-3xl p-4 shadow-2xl">
-          <div className="flex items-center gap-2 px-1 mb-2">
-            <Cpu className="w-3.5 h-3.5 text-sky-400" />
-            <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-zinc-400">
-              Failover Router
-            </span>
-          </div>
-          <div className="space-y-1.5">
-            {["llm", "image", "video", "tts", "music"].map((mod) => {
-              const live = providers.find((p) => p.modality === mod && p.available);
-              return (
-                <div
-                  key={mod}
-                  className="flex items-center justify-between text-[10px] font-mono px-2 py-1 rounded-lg bg-black/40 border border-white/[0.05]"
-                >
-                  <span className="text-zinc-500">{PROVIDER_LABEL[mod]}</span>
-                  <span className={live ? "text-emerald-300" : "text-zinc-500"}>
-                    {live ? live.name : "idle"}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </div>
     </div>
   );
 };
