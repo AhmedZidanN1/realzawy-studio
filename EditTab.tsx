@@ -301,13 +301,6 @@ export const EditTab: React.FC<EditTabProps> = ({
             />
           </label>
 
-          {activeClip.image_provider && (
-            <div className="flex items-center gap-2 text-[10px] font-mono text-zinc-500">
-              <ImageIcon className="w-3 h-3" />
-              {activeClip.image_provider} · {activeClip.video_provider || "local"}
-            </div>
-          )}
-
           <div className="pt-3 border-t border-white/[0.07] space-y-3">
             <div className="grid grid-cols-2 gap-3">
               <label className="text-[11px] text-zinc-400">
@@ -353,21 +346,10 @@ export const EditTab: React.FC<EditTabProps> = ({
                   }
                   className="bg-zinc-900 border border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-white"
                 >
-                  <option value="9:16">9:16</option>
-                  <option value="16:9">16:9</option>
-                  <option value="1:1">1:1</option>
-                  <option value="4:5">4:5</option>
-                </select>
-                <select
-                  value={timeline.fps}
-                  onChange={(e) =>
-                    setTimeline({ ...timeline, fps: Number(e.target.value) })
-                  }
-                  className="bg-zinc-900 border border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-white"
-                >
-                  <option value={24}>24 FPS</option>
-                  <option value={30}>30 FPS</option>
-                  <option value={60}>60 FPS</option>
+                  <option value="9:16">Reel</option>
+                  <option value="16:9">Cinema</option>
+                  <option value="1:1">Square</option>
+                  <option value="4:5">Portrait</option>
                 </select>
                 <label className="flex items-center gap-1.5 text-[11px] text-zinc-400">
                   <input
@@ -440,10 +422,10 @@ export const EditTab: React.FC<EditTabProps> = ({
 
         <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
           <div className="px-3 py-1.5 rounded-xl bg-sky-500/10 border border-sky-500/20 text-sky-300 truncate">
-            VOICE • {Math.round((timeline.voice_gain ?? 1) * 100)}%
+            VOICE
           </div>
           <div className="px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-300 truncate">
-            MUSIC • {Math.round((timeline.music_gain ?? 0.22) * 100)}% (-14 LUFS)
+            MUSIC
           </div>
         </div>
       </div>
