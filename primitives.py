@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import time
 import json
@@ -96,11 +97,13 @@ async def generate_image_asset(
         url = f"{ep.url}{quote(prompt)}?width={w}&height={h}&nologo=true&seed={seed}&model=flux"
         last = None
         global _POLLINATIONS_LAST_CALL
-        for attempt in range(4):
+        for attempt in range(3):
             try:
-                # free tier serves one request at a time; space the calls out
+                # Free tier allows one image every 45 seconds per IP. Anything
+                # faster comes back 402 and the shot drops to the procedural
+                # fallback, so the gap has to be wider than the window.
                 async with _pollinations_lock():
-                    wait_for = 8.0 - (time.time() - _POLLINATIONS_LAST_CALL)
+                    wait_for = 48.0 - (time.time() - _POLLINATIONS_LAST_CALL)
                     if wait_for > 0:
                         await asyncio.sleep(wait_for)
                     async with httpx.AsyncClient(timeout=90.0, follow_redirects=True) as client:
@@ -131,7 +134,16 @@ async def generate_image_asset(
             except Exception as exc:  # retry the same free host before failover
                 last = exc
                 _POLLINATIONS_LAST_CALL = time.time()
-                await asyncio.sleep(6.0 * (attempt + 1))
+                # A 402 tells us exactly how long the window has left.
+                retry_after = 50.0
+                try:
+                    body = exc.response.text  # type: ignore[attr-defined]
+                    m = re.search(r"[Rr]etry after (\d+)s", body)
+                    if m:
+                        retry_after = float(m.group(1)) + 3.0
+                except Exception:
+                    pass
+                await asyncio.sleep(retry_after)
         raise RuntimeError(f"pollinations failed after retries: {last}")
 
     if ep.url.startswith("https://"):
