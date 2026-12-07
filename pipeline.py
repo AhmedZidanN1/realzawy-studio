@@ -1293,6 +1293,12 @@ async def plan_storyboard(
     plan, provider = await router.execute_with_failover("llm", _call_llm, log_fn)
     plan["director_provider"] = provider
     plan["style"] = style.id
+    # What he asked for against what the reel can carry. The surface says the
+    # difference in one line where he is looking; a clamp that only reaches the
+    # log is the same defect in a smaller size.
+    if shots and int(shots) > 0:
+        plan["shots_asked"] = int(shots)
+        plan["shots_made"] = len(plan.get("scenes") or [])
     return plan
 
 

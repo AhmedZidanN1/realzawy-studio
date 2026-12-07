@@ -115,6 +115,12 @@ export const EditTab: React.FC<EditTabProps> = ({
     diff: number;
   }> = ((timeline as any).duplicate_pairs || []).filter(Boolean);
 
+  // If he asked for ten shots and the reel can carry eight, that is his own
+  // request not being met, so it is said where he is looking rather than logged.
+  const shotsAsked = Number((timeline as any).shots_asked || 0);
+  const shotsMade = Number((timeline as any).shots_made || 0);
+  const shotsClamped = shotsAsked > 0 && shotsMade > 0 && shotsMade < shotsAsked;
+
   // Position first, name second: the pipeline records where the pair sits in the
   // reel, and a name can repeat while a position cannot. The fallback keeps the
   // notice honest if it is ever handed an older timeline with names only.
@@ -243,8 +249,13 @@ export const EditTab: React.FC<EditTabProps> = ({
 
         {/* Clip, Audio & Export Controls */}
         <div className="lg:col-span-5 bg-white/[0.025] backdrop-blur-2xl border border-white/[0.09] rounded-3xl p-4 overflow-y-auto rz-scroll space-y-4 shadow-2xl">
-          {duplicatePairs.length > 0 && (
+          {(duplicatePairs.length > 0 || shotsClamped) && (
             <div className="rounded-2xl border border-amber-300/25 bg-amber-300/[0.06] px-3 py-2.5 space-y-1">
+              {shotsClamped && (
+                <div className="text-[11px] leading-relaxed text-amber-100/90">
+                  أقصى عدد مقاطع في الريل {arNum(shotsMade)}، وطلبت {arNum(shotsAsked)}.
+                </div>
+              )}
               {duplicatePairs.map((pair, i) => {
                 const at =
                   typeof pair.next_index === "number" && pair.next_index > 0
