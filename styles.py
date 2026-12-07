@@ -6,7 +6,9 @@ the caption treatment that belongs with the look. One style is chosen per
 project and applied to every scene, so a reel cannot drift between shots.
 """
 
+import json
 from dataclasses import dataclass
+from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -36,16 +38,35 @@ class Caption:
 # stroke, and a black shadow at 50% sits behind the type with a 12px blur and
 # a +3px offset. Fades are 9 frames in and 8 out. The pixel values scale with the
 # frame height, so 1080x1920 and any other size land on the same band.
-CAPTION_SPEC = {
-    "ink_height_ratio": 0.0284,
-    "ink_bottom_ratio": 0.805,
-    "shadow_blur_px": 12.0,
-    "shadow_offset_px": 3.0,
-    "shadow_alpha": 0.5,
-    "fade_in_frames": 9,
-    "fade_out_frames": 8,
-    "lines": 1,
-}
+# The band is one file, not a constant in this module: caption_spec.json sits
+# next to this file and both builds read it, so the Python studio and the Node
+# studio cannot hold two copies of the same numbers. The header in that file
+# carries spec_version and the sha256 of this file, so a stale pairing is
+# visible rather than silent.
+CAPTION_SPEC_PATH = Path(__file__).resolve().parent / "caption_spec.json"
+_CAPTION_KEYS = (
+    "ink_height_ratio",
+    "ink_bottom_ratio",
+    "shadow_blur_px",
+    "shadow_offset_px",
+    "shadow_alpha",
+    "fade_in_frames",
+    "fade_out_frames",
+    "lines",
+)
+
+
+def _load_caption_spec() -> dict:
+    raw = json.loads(CAPTION_SPEC_PATH.read_text(encoding="utf-8"))
+    version = raw.get("spec_version")
+    if version != 1:
+        raise RuntimeError(
+            f"caption_spec.json is spec_version {version!r}, this reader speaks 1"
+        )
+    return {key: raw[key] for key in _CAPTION_KEYS}
+
+
+CAPTION_SPEC = _load_caption_spec()
 
 
 def caption_spec() -> dict:
