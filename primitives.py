@@ -31,6 +31,16 @@ def stable_seed(text: str) -> int:
     return int(hashlib.sha256(text.encode("utf-8")).hexdigest()[:8], 16)
 
 
+def http_error(response, what: str) -> RuntimeError:
+    """An error that carries what the provider actually said. A status code on
+    its own is why three endpoints looked healthy for four hours."""
+    try:
+        body = response.text[:400]
+    except Exception:
+        body = "<no body>"
+    return RuntimeError(f"{what} {response.status_code}: {body}")
+
+
 def snap_dims_32(width: int, height: int) -> tuple[int, int]:
     return max(256, (width // 32) * 32), max(256, (height // 32) * 32)
 
@@ -265,7 +275,8 @@ async def translate_to_english(text: str) -> str:
                 params={"client": "gtx", "sl": "auto", "tl": "en", "dt": "t", "q": text},
                 headers=headers,
             )
-            r.raise_for_status()
+            if r.status_code >= 400:
+                raise http_error(r, ep.name)
             data = r.json()
             out = "".join(seg[0] for seg in (data[0] or []) if seg and seg[0])
             if out.strip() and not has_arabic(out):
@@ -276,7 +287,8 @@ async def translate_to_english(text: str) -> str:
         async with httpx.AsyncClient(timeout=25.0, follow_redirects=True) as client:
             prompt = "Translate this Arabic description into English. Reply with the English translation only: " + text
             r = await client.get(f"https://text.pollinations.ai/{quote(prompt)}", headers=headers)
-            r.raise_for_status()
+            if r.status_code >= 400:
+                raise http_error(r, ep.name)
             out = r.text.strip().split("\n")[0].strip()
             if out and not has_arabic(out):
                 return out[:400]
@@ -311,7 +323,8 @@ async def _openverse_image(prompt: str, out_path: str, width: int, height: int, 
                 params={"q": query, "license": "cc0,pdm", "page_size": 20},
                 headers=headers,
             )
-            r.raise_for_status()
+            if r.status_code >= 400:
+                raise http_error(r, ep.name)
             results = [x for x in r.json().get("results", []) if x.get("url")]
             if results:
                 break
@@ -364,7 +377,8 @@ async def generate_image_asset(
                     async with httpx.AsyncClient(timeout=90.0, follow_redirects=True) as client:
                         r = await client.get(url)
                         _POLLINATIONS_LAST_CALL = time.time()
-                    r.raise_for_status()
+                    if r.status_code >= 400:
+                        raise http_error(r, ep.name)
                 ctype = r.headers.get("content-type", "")
                 if not ctype.startswith("image/") or len(r.content) < 2048:
                     raise ValueError("Invalid image response from pollinations")
@@ -409,7 +423,8 @@ async def generate_image_asset(
                     last = RuntimeError(f"{r.status_code} while loading")
                     await asyncio.sleep(min(25.0, 8.0 + attempt * 4))
                     continue
-                r.raise_for_status()
+                if r.status_code >= 400:
+                    raise http_error(r, ep.name)
                 ctype = r.headers.get("content-type", "")
                 if ctype.startswith("image/"):
                     raw = r.content
@@ -437,7 +452,8 @@ async def generate_image_asset(
 
         async with httpx.AsyncClient(timeout=90.0) as client:
             r = await client.post(ep.url, headers=headers, json={"inputs": prompt})
-            r.raise_for_status()
+            if r.status_code >= 400:
+                raise http_error(r, ep.name)
             if len(r.content) < 2048:
                 raise ValueError("Empty image payload")
             Path(out_path).write_bytes(r.content)
@@ -480,7 +496,8 @@ async def generate_video_clip(
                     },
                 },
             )
-            r.raise_for_status()
+            if r.status_code >= 400:
+                raise http_error(r, ep.name)
             ctype = r.headers.get("content-type", "")
             if ctype.startswith("video/") or len(r.content) > 12000:
                 raw_mp4 = out_path + ".raw.mp4"
@@ -548,7 +565,8 @@ async def generate_tts_audio(
         headers = {"Authorization": f"Bearer {token}"}
         async with httpx.AsyncClient(timeout=60.0) as client:
             r = await client.post(ep.url, headers=headers, json={"inputs": clean})
-            r.raise_for_status()
+            if r.status_code >= 400:
+                raise http_error(r, ep.name)
             raw_a = out_wav + ".raw"
             Path(raw_a).write_bytes(r.content)
             await run_cmd(["ffmpeg", "-y", "-i", raw_a, "-ar", "44100", "-ac", "2", out_wav])
@@ -569,7 +587,8 @@ async def generate_music_bed(ep, mood_prompt: str, duration: float, out_wav: str
         headers = {"Authorization": f"Bearer {token}"}
         async with httpx.AsyncClient(timeout=120.0) as client:
             r = await client.post(ep.url, headers=headers, json={"inputs": mood_prompt})
-            r.raise_for_status()
+            if r.status_code >= 400:
+                raise http_error(r, ep.name)
             raw_audio = out_wav + ".raw"
             Path(raw_audio).write_bytes(r.content)
             await run_cmd(
