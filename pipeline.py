@@ -638,7 +638,11 @@ async def render_timeline_project(
 
     ass_path = project_dir / "captions.ass"
     boxes = write_ass(scenes, str(ass_path), width, height, style, assets_dir)
-    await log_fn("stage_captions", f"Captions placed and cleared ({len(boxes)} blocks)")
+    await log_fn(
+        "stage_captions",
+        f"Captions placed and cleared ({len(boxes)} blocks)",
+        {"blocks": len(boxes)},
+    )
     pre_fps = project_dir / "master_base.mp4"
     burn_subs = timeline.get("burn_subtitles", True)
     vf_final = []
