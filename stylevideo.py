@@ -96,26 +96,65 @@ def _posterise(levels: int) -> str:
     return "format=yuv420p,lutyuv=y='round(val/" + str(step) + ")*" + str(step) + "',format=gbrp"
 
 
-# One shared grade: the thing that makes different sources sit together without
-# announcing itself. Matched black and white points, warm highlights, cool
-# shadows, slight desaturation, fine grain. Every named style carries it.
-GRADE = (
-    "curves=all='0/0.02 0.5/0.5 1/0.98',"
-    "colorbalance=rs=-0.04:gs=0.0:bs=0.05:rh=0.05:gh=0.01:bh=-0.04,"
-    "eq=saturation=0.92:contrast=1.04,"
-    "noise=alls=3:allf=t+u"
-)
+def grade_string(style_id: str) -> str:
+    """The style's own grade, built from its numbers. Subtle by design: it makes
+    different sources sit together without announcing itself."""
+    from styles import grade_of
+
+    g = grade_of(style_id)
+    black, white = g["black"], g["white"]
+    warm, cool = g["warm"], g["cool"]
+    parts = [f"curves=all='0/{black:.3f} 0.5/0.5 1/{white:.3f}'"]
+    if warm or cool:
+        parts.append(
+            "colorbalance="
+            f"rs={-cool:.3f}:gs=0.0:bs={cool:.3f}:"
+            f"rh={warm:.3f}:gh={warm / 5:.3f}:bh={-warm:.3f}"
+        )
+    parts.append(f"eq=saturation={g['sat']:.2f}:contrast={g['contrast']:.2f}")
+    if g["grain"]:
+        parts.append(f"noise=alls={int(g['grain'])}:allf=t+u")
+    return ",".join(parts)
 
 
-def export_graph(style_id: str, drawn: bool = False) -> str:
+def camera_string(style_id: str, seconds: float = 8.0, width: int = 720, height: int = 1280) -> str:
+    """How the shot moves inside the frame, per style. Applied to the visual
+    track so the movement is the style's, not the source clip's."""
+    from styles import motion_of
+
+    m = motion_of(style_id)
+    frames = max(2, int(round(seconds * 30)))
+    move = m["camera"]
+    if move == "push_in":
+        z = "1+0.10*on/" + str(frames)
+        x = "iw/2-(iw/zoom/2)"
+        y = "ih/2-(ih/zoom/2)"
+    elif move == "drift_right":
+        z = "1.06"
+        x = "(iw-iw/zoom)*on/" + str(frames)
+        y = "ih/2-(ih/zoom/2)"
+    elif move == "parallax":
+        z = "1+0.06*on/" + str(frames)
+        x = "(iw-iw/zoom)*(0.5+0.25*sin(on/" + str(frames) + "*3.1416))"
+        y = "ih/2-(ih/zoom/2)"
+    else:
+        return ""
+    return f"zoompan=z='{z}':x='{x}':y='{y}':d=1:s={int(width)}x{int(height)}:fps=30"
+
+
+def export_graph(style_id: str, drawn: bool = False, seconds: float = 0.0,
+                 width: int = 0, height: int = 0) -> str:
     """The look as one filter-graph string, portable to any ffmpeg build.
 
-    By default a style is a grade: subtle, cinematic, and safe on any footage.
-    `drawn=True` adds the palette-ramp and outline treatment, which is an option
-    for illustration sources, not the studio's default identity."""
+    A style is its own grade plus its own camera move. `drawn=True` adds the
+    palette-ramp and outline treatment, which is an option for illustration
+    sources, not the studio's default identity."""
     style = get_style(style_id) or get_style("cinematic")
+    grade = grade_string(style.id)
+    camera = camera_string(style.id, seconds, width or 720, height or 1280) if seconds else ""
+    chain = f"{camera},{grade}" if camera else grade
     if not drawn:
-        return f"[0:v]{GRADE},format=yuv420p[v]"
+        return f"[0:v]{chain},format=yuv420p[v]"
     strength = _RAMP_STRENGTH.get(style.id, 0.6)
     curves = ramp_curves(tuple(style.palette))
     levels, ink = _DRAWN.get(style.id, (32, 0.45))
@@ -126,7 +165,7 @@ def export_graph(style_id: str, drawn: bool = False) -> str:
         f"[e]format=gray,edgedetect=low=0.08:high=0.28,negate,format=gbrp[lines];"
         f"[base][ramp]blend=all_mode=normal:all_opacity={strength:.2f}[flat];"
         f"[flat][lines]blend=all_mode=multiply:all_opacity={ink:.2f},"
-        f"{GRADE},format=yuv420p[v]"
+        f"{chain},format=yuv420p[v]"
     )
 
 
@@ -135,11 +174,22 @@ def export_bundle() -> dict:
     return {s.id: export_graph(s.id) for s in STYLES}
 
 
-def render(src: str, dst: str, style_id: str, drawn: bool = False) -> str:
+def render(src: str, dst: str, style_id: str, drawn: bool = False, seconds: float = 0.0) -> str:
     """Apply a style to a clip, frame by frame."""
     import subprocess
 
-    graph = export_graph(style_id, drawn=drawn)
+    import json
+
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "stream=width,height", "-of", "json", src],
+        capture_output=True, text=True, check=True,
+    )
+    st = (json.loads(probe.stdout).get("streams") or [{}])[0]
+    graph = export_graph(
+        style_id, drawn=drawn, seconds=seconds,
+        width=int(st.get("width") or 720), height=int(st.get("height") or 1280),
+    )
     subprocess.run(
         [
             "ffmpeg", "-y", "-loglevel", "error",
