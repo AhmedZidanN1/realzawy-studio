@@ -582,19 +582,32 @@ def write_caption_pngs(
             if len(_w) > 1:
                 _line = " ".join(_w[:-1])
         _lines.append((_line, _rtl, _fpath, _fam))
-    _guess = max(12, int(round(target_ink / 0.88)))
+    # The face decides its own ink-to-size ratio, so the size is solved from a
+    # measurement instead of from a guess: draw the lines at a starting size,
+    # read the ink that actually came out, scale the size by target over
+    # measured, and repeat until the median sits on the target. The best
+    # measured round is kept, so a face whose ink does not scale cleanly can
+    # never leave the band worse than the first measurement found it.
+    _probe_size = max(12, int(round(target_ink / 0.88)))
     _best = None
-    for _cand in range(max(12, _guess - 5), _guess + 6):
+    for _round in range(5):
         _inks = []
         for _line, _rtl, _fpath, _fam in _lines:
-            _f = _open_face(_fpath, _cand, _fam, bold)
+            _f = _open_face(_fpath, _probe_size, _fam, bold)
             _p = draw_plate(_line, _f, _rtl, cap.colour, "_probe")
             _inks.append(max(1, _p["ink_h"]))
         _inks.sort()
         _med = _inks[len(_inks) // 2]
-        _key = (abs(_med - target_ink), abs(_cand - _guess))
+        _key = (abs(_med - target_ink), _probe_size)
         if _best is None or _key < _best[0]:
-            _best = (_key, _cand, _med)
+            _best = (_key, _probe_size, _med)
+        if abs(_med - target_ink) <= 1:
+            break
+        _next = int(round(_probe_size * target_ink / float(max(1, _med))))
+        _next = max(12, min(400, _next))
+        if _next == _probe_size:
+            break
+        _probe_size = _next
     _k, reel_size, median_ink = _best
 
     boxes: list[dict] = []
@@ -1220,7 +1233,14 @@ async def render_timeline_project(
             await log_fn(
                 "stage_captions",
                 f"Captions drawn with the style's own face ({len(boxes)} blocks)",
-                {"blocks": len(boxes), "face": face_used, "plates": len(plates)},
+                {
+                    "blocks": len(boxes),
+                    "face": face_used,
+                    "plates": len(plates),
+                    "size": boxes[0].get("reel_size") if boxes else None,
+                    "median_ink": boxes[0].get("median_ink") if boxes else None,
+                    "target_ink": boxes[0].get("target_ink") if boxes else None,
+                },
             )
         except _NoShaper:
             raise
