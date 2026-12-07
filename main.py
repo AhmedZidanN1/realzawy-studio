@@ -74,6 +74,39 @@ class CreateJobRequest(BaseModel):
     look_image: str = ""    # imitation mode: a reference frame, base64 data URL
 
 
+class DurableRecordRequest(BaseModel):
+    """The durable copy of a passing master: where it lives and what it is.
+
+    The instance wipes itself on deploy, so a path under /workspace is not a
+    delivery. Once a reel has a durable copy this record is what the studio
+    hands out, and the ephemeral path is never offered in its place.
+    """
+
+    url: str
+    file_id: str = ""
+    sha256: str = ""
+    size: int = 0
+    storage: str = "google-drive"
+
+
+def _hand_out_durable(timeline: dict) -> dict:
+    """The link the studio hands out is the durable one, or none at all.
+
+    A passing reel with no durable copy yet is not a delivery either: the file
+    under /workspace dies with the instance, so it is withheld here rather than
+    offered and found empty on a phone later.
+    """
+    if not isinstance(timeline, dict):
+        return timeline
+    durable = timeline.get("durable") or {}
+    if durable.get("url"):
+        timeline["output_url"] = durable["url"]
+    elif timeline.get("caption_gate_ok"):
+        timeline["output_url"] = None
+        timeline["output_pending_durable"] = True
+    return timeline
+
+
 class UpdateTimelineRequest(BaseModel):
     timeline: dict
 
@@ -506,7 +539,7 @@ async def list_projects():
                     "status": r[2],
                     "created_at": r[3],
                     "updated_at": r[4],
-                    "timeline": json.loads(r[5]) if r[5] else {},
+                    "timeline": _hand_out_durable(json.loads(r[5]) if r[5] else {}),
                 }
                 for r in rows
             ]
@@ -536,10 +569,45 @@ async def get_project(project_id: str):
         "status": row[2],
         "created_at": row[3],
         "updated_at": row[4],
-        "timeline": json.loads(row[5]) if row[5] else {},
+        "timeline": _hand_out_durable(json.loads(row[5]) if row[5] else {}),
         "error": row[6],
         "logs": logs,
     }
+
+
+@app.post("/api/projects/{project_id}/durable")
+async def record_durable(project_id: str, req: DurableRecordRequest):
+    """Record the durable copy of a master that passed the gate.
+
+    Refused for a reel whose gate did not pass: an ungated reel cannot be given
+    a durable address, because the address is what makes it publishable.
+    """
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT timeline_json FROM projects WHERE id = ?", (project_id,)
+        ) as cur:
+            row = await cur.fetchone()
+            if not row:
+                raise HTTPException(404, "Project not found")
+        timeline = json.loads(row[0]) if row[0] else {}
+        if not timeline.get("caption_gate_ok"):
+            raise HTTPException(409, "the caption gate has not passed; no durable copy is accepted")
+        durable = {
+            "url": req.url,
+            "file_id": req.file_id,
+            "sha256": req.sha256,
+            "size": req.size,
+            "storage": req.storage,
+            "recorded_at": time.time(),
+        }
+        timeline["durable"] = durable
+        timeline["output_url"] = req.url
+        await db.execute(
+            "UPDATE projects SET timeline_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(timeline), time.time(), project_id),
+        )
+        await db.commit()
+    return {"id": project_id, "durable": durable, "output_url": req.url}
 
 
 @app.post("/api/projects/{project_id}/render")
