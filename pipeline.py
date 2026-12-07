@@ -335,6 +335,22 @@ _FACE_FILES = {
     ("Amiri", True): "Amiri-Bold.ttf",
     ("Amiri", False): "Amiri-Regular.ttf",
     ("Noto Kufi Arabic", True): "NotoKufiArabic.ttf",
+    # The brand-kit lanes bring their own on-video faces, at the weight the kit
+    # names. Same rule as every other face: a known file, checked for coverage.
+    ("IBM Plex Sans Arabic", True): "IBMPlexSansArabic.ttf",
+    ("IBM Plex Sans Arabic", False): "IBMPlexSansArabic.ttf",
+    ("Alexandria", True): "Alexandria.ttf",
+    ("Alexandria", False): "Alexandria.ttf",
+    ("Readex Pro", True): "ReadexPro.ttf",
+    ("Readex Pro", False): "ReadexPro.ttf",
+}
+
+# Variable faces where the kit names a weight that is neither Regular nor Bold.
+# The weight is set as an axis, not guessed from a filename.
+_FACE_WEIGHT = {
+    "IBM Plex Sans Arabic": 600,
+    "Alexandria": 500,
+    "Readex Pro": 500,
 }
 _FACE_VARIATION = {
     "Cairo": "Bold",
@@ -357,6 +373,12 @@ def _open_face(path: str, size: int, family: str = "", bold: bool = True):
     from PIL import ImageFont
 
     font = ImageFont.truetype(path, size)
+    if family in _FACE_WEIGHT:
+        try:
+            font.set_variation_by_axes([_FACE_WEIGHT[family]])
+            return font
+        except Exception:
+            pass
     if family in _FACE_VARIATION:
         name = "Bold" if bold else "Regular"
         try:
@@ -543,9 +565,14 @@ def write_caption_pngs(
         shadow_mask = Image.new("L", (canvas_w, canvas_h), 0)
         shadow_mask.paste(mask, (offset, offset))
         shadow_mask = shadow_mask.filter(ImageFilter.GaussianBlur(blur))
-        shadow = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
-        shadow.putalpha(shadow_mask.point(lambda v: int(round(v * shadow_alpha))))
+        # The shadow separates the type from the frame, so its polarity follows
+        # the type: black behind light type, white behind dark type. The
+        # geometry, the blur and the strength are the spec's and do not move.
         r, g, bl, _a = _rgba(colour)
+        _type_luma = 0.2126 * r + 0.7152 * g + 0.0722 * bl
+        _shade = 255 if _type_luma < 128 else 0
+        shadow = Image.new("RGBA", (canvas_w, canvas_h), (_shade, _shade, _shade, 0))
+        shadow.putalpha(shadow_mask.point(lambda v: int(round(v * shadow_alpha))))
         paint = Image.new("RGBA", (canvas_w, canvas_h), (r, g, bl, 255))
         paint.putalpha(mask)
         plate = Image.alpha_composite(shadow, paint)
