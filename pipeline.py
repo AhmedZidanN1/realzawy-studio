@@ -1,9 +1,11 @@
 import os
 import json
+import subprocess
 import shutil
 import httpx
 from pathlib import Path
 from router import FreeTierRouter
+from styles import Style, build_visual_prompt, get_style
 from primitives import (
     english_visual_prompt,
     generate_image_asset,
@@ -80,59 +82,212 @@ def caption_font_name(arabic: bool) -> str:
     return "Sans"
 
 
-def write_ass(scenes: list[dict], ass_path: str, width: int, height: int):
-    """Captions as a type treatment: lower third, no box, tight tracking,
-    a short fade and a small rise instead of a hard cut-on."""
-    size = max(26, int(round(height * 0.050)))
-    margin_v = int(round(height * 0.175))
-    outline = max(1.6, round(height * 0.0021, 1))
-    shadow = max(1.6, round(height * 0.0026, 1))
-    side = int(round(width * 0.09))
+def _font_file(name: str) -> str | None:
+    try:
+        out = subprocess.run(
+            ["fc-match", "-f", "%{file}", name], capture_output=True, text=True, timeout=8
+        ).stdout.strip()
+        return out or None
+    except Exception:
+        return None
+
+
+def _wrap(text: str, font, max_w: int) -> list[str]:
+    words = text.split()
+    lines, cur = [], ""
+    for w in words:
+        probe = (cur + " " + w).strip()
+        if font.getlength(probe) <= max_w or not cur:
+            cur = probe
+        else:
+            lines.append(cur)
+            cur = w
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def _band_luma(img_path: Path, y0: int, y1: int) -> tuple[float, float]:
+    """Mean and spread of brightness in the strip the caption will sit on."""
+    try:
+        from PIL import Image, ImageStat
+
+        im = Image.open(img_path).convert("L")
+        w, h = im.size
+        strip = im.crop((0, max(0, y0), w, min(h, y1)))
+        st = ImageStat.Stat(strip)
+        return st.mean[0] / 255.0, st.stddev[0] / 255.0
+    except Exception:
+        return 0.35, 0.12
+
+
+def write_ass(
+    scenes: list[dict],
+    ass_path: str,
+    width: int,
+    height: int,
+    style: Style | None = None,
+    assets_dir: Path | None = None,
+):
+    """Captions as a type treatment owned by the style: the style sets size,
+    weight, tracking, colour, height, fade and rise. Nothing is drawn over the
+    subject: the block is measured first, shrunk until it fits the safe width,
+    kept inside its band, and only given a scrim where the frame under it is
+    too bright or too busy to read against."""
+    style = style or get_style("cinematic")
+    cap = style.caption
+    side = int(round(width * 0.085))
+    avail = width - side * 2
+    base_size = max(24, int(round(height * cap.size_ratio)))
+    y = int(round(height * cap.y_ratio))
+    rise = max(8, int(round(height * cap.rise_ratio)))
+    outline = max(1.4, round(height * cap.outline_ratio, 1))
+    shadow = max(1.4, round(height * cap.shadow_ratio, 1))
+
     head = [
         "[Script Info]",
         "ScriptType: v4.00+",
         f"PlayResX: {width}",
         f"PlayResY: {height}",
-        "WrapStyle: 0",
+        "WrapStyle: 2",
         "ScaledBorderAndShadow: yes",
         "",
         "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
         "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        f"Style: RZ,{caption_font_name(False)},{size},&H00FFFFFF,&H00FFFFFF,&H5A000000,"
-        f"&H5A000000,-1,0,0,0,100,100,0,0,1,{outline},{shadow},2,{side},{side},{margin_v},1",
+        f"Style: RZ,{cap.font_arabic},{base_size},{cap.colour},{cap.colour},{cap.outline_colour},"
+        f"&H78000000,{-1 if cap.bold else 0},0,0,0,100,100,0,0,1,{outline},{shadow},2,"
+        f"{side},{side},{height - y},1",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
-    lines = []
+
+    # One size for the whole reel: fit every caption first, then take the
+    # smallest that fits, so the type does not jump between shots.
+    items: list[dict] = []
     cursor = 0.0
+    reel_size = base_size
     for sc in scenes:
         dur = float(sc.get("effective_duration", sc.get("duration", 3.0)))
         text = (sc.get("subtitle") or sc.get("narration") or "").strip()
-        if text:
-            arabic = _is_arabic(text)
-            fade_ms = int(round(min(0.38, max(0.20, dur * 0.16)) * 1000))
-            x = int(width / 2)
-            y = height - margin_v
-            rise = max(8, int(round(height * 0.014)))
-            tags = (
-                "{\\an2\\move(%d,%d,%d,%d,0,%d)\\fad(%d,%d)\\fn%s\\fs%d\\fsp%s\\bord%s\\shad%s}"
-                % (x, y + rise, x, y, fade_ms, fade_ms, fade_ms,
-                   caption_font_name(arabic), size, "0" if arabic else "0.6", outline, shadow)
-            )
-            body = text.replace("\n", "\\N")
-            lines.append(
-                f"Dialogue: 0,{_ass_time(cursor)},{_ass_time(cursor + dur)},RZ,,0,0,0,,{tags}{body}"
-            )
+        item = {"sc": sc, "dur": dur, "text": text, "start": cursor}
         cursor += dur
+        if not text:
+            items.append(item)
+            continue
+        arabic = _is_arabic(text)
+        font_name = cap.font_arabic if arabic else cap.font_latin
+        fpath = _font_file(font_name) or _font_file(cap.font_arabic)
+        size = base_size
+        wrapped = [text]
+        if fpath:
+            from PIL import ImageFont
+
+            while size > 20:
+                font = ImageFont.truetype(fpath, size)
+                wrapped = _wrap(text, font, avail)
+                widest = max(font.getlength(w) for w in wrapped)
+                if widest <= avail and len(wrapped) <= cap.max_lines:
+                    break
+                size -= 2
+            else:
+                font = ImageFont.truetype(fpath, size)
+                wrapped = _wrap(text, font, avail)[: cap.max_lines]
+        item.update({"arabic": arabic, "font_name": font_name, "size": size, "wrapped": wrapped})
+        reel_size = min(reel_size, size)
+        items.append(item)
+
+    lines: list[str] = []
+    boxes: list[dict] = []
+    for item in items:
+        sc, dur, text, start = item["sc"], item["dur"], item["text"], item["start"]
+        if text:
+            size = reel_size
+            fpath = _font_file(item["font_name"]) or _font_file(cap.font_arabic)
+            wrapped = item["wrapped"]
+            if fpath:
+                from PIL import ImageFont
+
+                font = ImageFont.truetype(fpath, size)
+                wrapped = _wrap(text, font, avail)
+                if len(wrapped) > cap.max_lines:
+                    wrapped = wrapped[: cap.max_lines]
+            block_h = int(round(size * 1.30 * max(1, len(wrapped))))
+            top, bottom = y - block_h, y
+            boxes.append(
+                {
+                    "shot": sc.get("id"),
+                    "start": start,
+                    "end": start + dur,
+                    "top": top,
+                    "bottom": bottom,
+                    "left": side,
+                    "right": width - side,
+                    "lines": len(wrapped),
+                    "size": size,
+                }
+            )
+            bright, busy = (0.35, 0.12)
+            if assets_dir:
+                bright, busy = _band_luma(
+                    Path(assets_dir) / f"{sc.get('id')}_keyframe.png", top, bottom
+                )
+            needs_scrim = cap.scrim or bright > 0.60 or busy > 0.26
+            fade_ms = int(round(cap.fade_ms))
+            x = int(width / 2)
+            border_style = 3 if needs_scrim else 1
+            bord = max(outline, int(round(size * 0.30))) if needs_scrim else outline
+            tags = (
+                "{\\an2\\move(%d,%d,%d,%d,0,%d)\\fad(%d,%d)\\fn%s\\fs%d\\fsp%s"
+                "\\bord%s\\shad%s\\b%d}"
+                % (x, y + rise, x, y, fade_ms, fade_ms, fade_ms, item["font_name"], size,
+                   cap.tracking, bord, shadow, border_style)
+            )
+            body = "\\N".join(wrapped)
+            lines.append(
+                f"Dialogue: 0,{_ass_time(start)},{_ass_time(start + dur)},RZ,,0,0,0,,{tags}{body}"
+            )
+
+    verify_caption_boxes(boxes, width, height, cap)
     Path(ass_path).write_text("\n".join(head + lines) + "\n", encoding="utf-8")
+    return boxes
+
+
+def verify_caption_boxes(boxes: list[dict], width: int, height: int, cap) -> None:
+    """Refuse to burn a caption that could collide with the frame or another
+    caption: every block must sit inside the safe area, below the subject band,
+    above the bottom edge, and no two blocks may share a moment on screen."""
+    top_limit = int(round(height * 0.52))
+    bottom_limit = int(round(height * 0.965))
+    prev_end = -1.0
+    for b in boxes:
+        if b["left"] < 0 or b["right"] > width:
+            raise RuntimeError(f"caption {b['shot']} runs past the frame width")
+        if b["top"] < top_limit:
+            raise RuntimeError(
+                f"caption {b['shot']} climbs into the subject band ({b['top']} < {top_limit})"
+            )
+        if b["bottom"] > bottom_limit:
+            raise RuntimeError(
+                f"caption {b['shot']} runs off the bottom edge ({b['bottom']} > {bottom_limit})"
+            )
+        if b["start"] < prev_end - 0.001:
+            raise RuntimeError(f"caption {b['shot']} overlaps the caption before it in time")
+        prev_end = b["end"]
+    return None
 
 
 async def plan_storyboard(
-    router: FreeTierRouter, prompt: str, target_seconds: int, aspect: str, log_fn
+    router: FreeTierRouter,
+    prompt: str,
+    target_seconds: int,
+    aspect: str,
+    log_fn,
+    style: Style | None = None,
 ) -> dict:
+    style = style or get_style("cinematic")
     n_scenes = max(3, min(8, round(target_seconds / 4.5)))
     per_dur = round(target_seconds / n_scenes, 2)
 
@@ -189,8 +344,6 @@ async def plan_storyboard(
                 "neon spill and volumetric fog",
                 "soft overcast key with deep shadows",
             ]
-            motions = ["push_in", "pan_right", "pull_out"]
-            transitions = ["none", "fade", "dissolve", "wipeleft"]
             scenes = []
             for i in range(n_scenes):
                 c = beats[i % len(beats)]
@@ -198,15 +351,14 @@ async def plan_storyboard(
                     {
                         "id": f"shot_{i+1:02d}",
                         "duration": per_dur,
-                        "visual_prompt": (
-                            f"{subject}, {shots[i % len(shots)]}, "
-                            f"{lights[i % len(lights)]}, cinematic film still, 35mm lens, "
-                            f"ultra clean frame{guard}"
-                        ),
+                        # The look is applied after translation, so the subject the
+                        # image model reads is English and the style stays locked.
+                        "subject_ar": subject,
+                        "framing": f"{shots[i % len(shots)]}, {lights[i % len(lights)]}{guard}",
                         "narration": c,
                         "subtitle": c[:64],
-                        "motion": motions[i % len(motions)],
-                        "transition": transitions[i % len(transitions)] if i > 0 else "none",
+                        "motion": style.motions[i % len(style.motions)],
+                        "transition": style.transitions[i % len(style.transitions)] if i > 0 else "none",
                         "trim_start": 0.0,
                         "trim_end": per_dur,
                         "speed": 1.0,
@@ -266,6 +418,7 @@ async def plan_storyboard(
 
     plan, provider = await router.execute_with_failover("llm", _call_llm, log_fn)
     plan["director_provider"] = provider
+    plan["style"] = style.id
     return plan
 
 
@@ -280,6 +433,7 @@ async def render_timeline_project(
     width, height = ASPECT_PRESETS.get(aspect, (1080, 1920))
     fps = int(timeline.get("fps", 30))
     scenes = timeline["scenes"]
+    style = get_style(str(timeline.get("style") or "cinematic"))
 
     assets_dir = project_dir / "assets"
     assets_dir.mkdir(parents=True, exist_ok=True)
@@ -313,23 +467,31 @@ async def render_timeline_project(
         # Arabic subject text means nothing to a free image model: it sees only the
         # English style tail and invents a picture. Translate the shot description
         # before it reaches the generator, and never send Arabic down this path.
-        vp = str(sc.get("visual_prompt") or "")
+        vp = str(sc.get("subject_ar") or sc.get("visual_prompt") or "")
         if has_arabic(vp):
             translated = await translate_to_english(vp)
             if translated:
-                sc["visual_prompt"] = translated
+                sc["visual_prompt"] = build_visual_prompt(
+                    style, translated, str(sc.get("framing") or "")
+                )
                 await log_fn(
                     "stage_translate",
                     f"[{shot_id}] Shot description translated for the image model",
                     {"shot": shot_id},
                 )
             else:
-                sc["visual_prompt"] = english_visual_prompt(vp)
+                sc["visual_prompt"] = build_visual_prompt(
+                    style, english_visual_prompt(vp), str(sc.get("framing") or "")
+                )
                 await log_fn(
                     "stage_translate",
                     f"[{shot_id}] Translation unavailable; shot sent without Arabic text",
                     {"shot": shot_id},
                 )
+        elif sc.get("subject_ar") or sc.get("framing"):
+            sc["visual_prompt"] = build_visual_prompt(
+                style, vp, str(sc.get("framing") or "")
+            )
 
         if not skip_generation or not img_path.exists():
             await log_fn("stage_image", f"[{shot_id}] Generating keyframe", {"shot": shot_id})
@@ -475,7 +637,8 @@ async def render_timeline_project(
     )
 
     ass_path = project_dir / "captions.ass"
-    write_ass(scenes, str(ass_path), width, height)
+    boxes = write_ass(scenes, str(ass_path), width, height, style, assets_dir)
+    await log_fn("stage_captions", f"Captions placed and cleared ({len(boxes)} blocks)")
     pre_fps = project_dir / "master_base.mp4"
     burn_subs = timeline.get("burn_subtitles", True)
     vf_final = []
