@@ -76,9 +76,17 @@ export const EditTab: React.FC<EditTabProps> = ({
   const [exporting, setExporting] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
+  // The shell polls the project every couple of seconds and hands down a fresh
+  // timeline object each time. Resetting on that identity wiped whatever the
+  // person had just typed, so only adopt server state when the project or its
+  // saved version actually changes.
+  const appliedStamp = useRef<string>("");
   useEffect(() => {
+    const stamp = `${projectId || ""}:${updatedAt ?? 0}`;
+    if (appliedStamp.current === stamp) return;
+    appliedStamp.current = stamp;
     setTimeline(initialTimeline);
-  }, [initialTimeline]);
+  }, [projectId, updatedAt, initialTimeline]);
 
   if (!timeline || !timeline.scenes?.length) {
     return (
