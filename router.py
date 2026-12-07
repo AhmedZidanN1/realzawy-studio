@@ -70,20 +70,20 @@ class FreeTierRouter:
 
             # --- Image Keyframe Models (Free Tiers First) ---
             ProviderEndpoint(
-                "pollinations-flux", "image", "free", 1,
+                "pollinations-flux", "image", "free", 3,
                 "https://image.pollinations.ai/prompt/", "", "flux"
             ),
             ProviderEndpoint(
-                "openverse-cc0", "image", "free", 2,
+                "openverse-cc0", "image", "free", 4,
                 "https://api.openverse.org/v1/images/", "", "cc0-photo-search"
             ),
             ProviderEndpoint(
-                "hf-flux-schnell", "image", "free", 3,
+                "hf-flux-schnell", "image", "free", 2,
                 "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell",
                 "HF_TOKEN", "FLUX.1-schnell"
             ),
             ProviderEndpoint(
-                "hf-sdxl-base", "image", "free", 4,
+                "hf-sdxl-base", "image", "free", 1,
                 "https://router.huggingface.co/hf-inference/models/stabilityai/stable-diffusion-xl-base-1.0",
                 "HF_TOKEN", "sdxl-base-1.0"
             ),
