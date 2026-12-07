@@ -157,11 +157,16 @@ def write_ass(
         )
     side = int(round(width * 0.085))
     avail = width - side * 2
-    base_size = max(24, int(round(height * cap.size_ratio)))
-    y = int(round(height * cap.y_ratio))
-    rise = max(8, int(round(height * cap.rise_ratio)))
-    outline = max(1.4, round(height * cap.outline_ratio, 1))
-    shadow = max(1.4, round(height * cap.shadow_ratio, 1))
+    # The fallback reads the same spec as the plate path, so a style cannot opt
+    # out of the band: same ink target, same bottom line, no stroke, no rise.
+    _spec = caption_spec()
+    _target_ink = max(8, int(round(height * _spec["ink_height_ratio"])))
+    base_size = max(12, int(round(_target_ink / 0.88)))
+    y = int(round(height * _spec["ink_bottom_ratio"]))
+    rise = 0
+    outline = 0
+    shadow = max(1, int(round(_spec["shadow_offset_px"] * height / 1920.0)))
+    shadow_blur = max(1, int(round(_spec["shadow_blur_px"] * height / 1920.0)))
 
     head = [
         "[Script Info]",
@@ -262,7 +267,7 @@ def write_ass(
             # Legibility belongs to the caption bed, one mechanism for the whole
             # reel. A border that grows with the font size was a second opinion
             # that nothing in the file could show you.
-            fade_ms = int(round(cap.fade_ms))
+            fade_ms = int(round(_spec["fade_in_frames"] * 1000 / 30.0))
             fsp = 0.0 if item["arabic"] else cap.tracking
             two_band = cap.second_band_ratio > 0 and len(wrapped) > 1
             second_word = ""
@@ -280,10 +285,10 @@ def write_ass(
             bord = outline
             anchor = 8 if top_band else 2
             tags = (
-                "{\\an%d\\move(%d,%d,%d,%d,0,%d)\\fad(%d,%d)\\fn%s\\fs%d\\fsp%s"
-                "\\bord%s\\shad%s\\b%d}"
-                % (anchor, x, y + rise, x, y, fade_ms, fade_ms, fade_ms, item["font_name"], size,
-                   fsp, bord, shadow, border_style)
+                "{\\an%d\\pos(%d,%d)\\fad(%d,%d)\\fn%s\\fs%d\\fsp%s"
+                "\\bord0\\shad%s\\blur%s\\b%d}"
+                % (anchor, x, y, fade_ms, fade_ms, item["font_name"], size,
+                   fsp, shadow, shadow_blur, border_style)
             )
             body = "\\N".join(wrapped)
             lines.append(
@@ -293,10 +298,10 @@ def write_ass(
                 y2 = int(round(height * cap.second_band_ratio))
                 colour = cap.second_colour or cap.colour
                 tags2 = (
-                    "{\\an8\\move(%d,%d,%d,%d,0,%d)\\fad(%d,%d)\\fn%s\\fs%d\\fsp0"
-                    "\\bord%s\\shad%s\\b1\\c%s}"
-                    % (x, y2 + rise, x, y2, fade_ms, fade_ms, fade_ms, item["font_name"],
-                       size, outline, shadow, colour)
+                    "{\\an8\\pos(%d,%d)\\fad(%d,%d)\\fn%s\\fs%d\\fsp0"
+                    "\\bord0\\shad%s\\blur%s\\b1\\c%s}"
+                    % (x, y2, fade_ms, fade_ms, item["font_name"],
+                       size, shadow, shadow_blur, colour)
                 )
                 lines.append(
                     f"Dialogue: 1,{_ass_time(start)},{_ass_time(start + dur)},RZ,,0,0,0,,{tags2}{second_word}"
@@ -558,6 +563,40 @@ def write_caption_pngs(
             "ink_w": ink[2] - ink[0],
         }
 
+    # One size for the whole reel, chosen so the median ink height lands on the
+    # target. His own lines spread from 41 to 65 with a median of 54.5, so the
+    # band is a median across the reel, not a clamp on every single line: a line
+    # with descenders carries more ink than one without, and that is the face.
+    _lines = []
+    for _sc in scenes:
+        _text = (_sc.get("subtitle") or _sc.get("narration") or "").strip()
+        if not _text:
+            continue
+        _rtl = _is_arabic(_text)
+        _fpath, _fam = _caption_face(_text, family, bold)
+        if not _fpath:
+            raise RuntimeError(f"no face on this image carries the caption {_text!r}")
+        _line = " ".join(_text.split())
+        if cap.second_band_ratio > 0:
+            _w = _line.split()
+            if len(_w) > 1:
+                _line = " ".join(_w[:-1])
+        _lines.append((_line, _rtl, _fpath, _fam))
+    _guess = max(12, int(round(target_ink / 0.88)))
+    _best = None
+    for _cand in range(max(12, _guess - 5), _guess + 6):
+        _inks = []
+        for _line, _rtl, _fpath, _fam in _lines:
+            _f = _open_face(_fpath, _cand, _fam, bold)
+            _p = draw_plate(_line, _f, _rtl, cap.colour, "_probe")
+            _inks.append(max(1, _p["ink_h"]))
+        _inks.sort()
+        _med = _inks[len(_inks) // 2]
+        _key = (abs(_med - target_ink), abs(_cand - _guess))
+        if _best is None or _key < _best[0]:
+            _best = (_key, _cand, _med)
+    _k, reel_size, median_ink = _best
+
     boxes: list[dict] = []
     plates: list[dict] = []
     face_used = ""
@@ -583,19 +622,9 @@ def write_caption_pngs(
         # One line, shown whole. If it cannot sit inside the frame at the band
         # size, this line shrinks to fit; it never stacks into a second row and
         # it never runs off the edge.
-        # The band is set by the ink it has to produce, not by a font size: the
-        # line is drawn, its ink measured, and the size adjusted until that ink
-        # is the target height. A size picked by eye is how the type drifts small.
-        line_size = max(12, int(round(target_ink / 0.88)))
+        line_size = reel_size
         font = _open_face(fpath, line_size, face_family, bold)
         plate = draw_plate(line, font, rtl, cap.colour, f"{sc.get('id')}_{index}")
-        for _fit in range(4):
-            ink_h = max(1, plate["ink_h"])
-            if abs(ink_h - target_ink) <= 1:
-                break
-            line_size = max(12, int(round(line_size * target_ink / ink_h)))
-            font = _open_face(fpath, line_size, face_family, bold)
-            plate = draw_plate(line, font, rtl, cap.colour, f"{sc.get('id')}_{index}")
         # Width is the only reason to shrink below that: the line stays one line.
         b = measure(line, font, rtl)
         while (b[2] - b[0]) > avail and line_size > 16:
@@ -634,7 +663,7 @@ def write_caption_pngs(
         face_used = face_family
 
         if second_word:
-            word_font = _open_face(fpath, max(12, int(round(target_ink / 0.88))), face_family, bold)
+            word_font = _open_face(fpath, reel_size, face_family, bold)
             word_plate = draw_plate(
                 second_word, word_font, rtl, cap.second_colour or cap.colour,
                 f"{sc.get('id')}_{index}_word",
@@ -661,6 +690,10 @@ def write_caption_pngs(
             )
 
     verify_caption_boxes(boxes, width, height, cap)
+    for _b in boxes:
+        _b["reel_size"] = reel_size
+        _b["median_ink"] = median_ink
+        _b["target_ink"] = target_ink
     return boxes, plates, face_used
 
 
