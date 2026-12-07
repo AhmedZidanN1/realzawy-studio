@@ -602,25 +602,14 @@ async def render_timeline_project(
                             {"shot": shot_id},
                         )
 
-        # The provider ignores the style, so the look is applied to the frame
-        # itself before any motion is generated from it.
-        # A model that draws the style itself must not be posterised on top of it.
-        provider_name = str(sc.get("image_provider") or "")
-        style_drawn_by_model = provider_name.startswith("hf-")
-        if has_treatment(style) and not style_drawn_by_model and img_path.exists():
-            try:
-                stylize(img_path, style)
-                await log_fn(
-                    "stage_style",
-                    f"[{shot_id}] Look applied to the frame: {style.label}",
-                    {"shot": shot_id},
-                )
-            except Exception as exc:
-                await log_fn(
-                    "stage_style",
-                    f"[{shot_id}] Look could not be applied ({exc})",
-                    {"shot": shot_id},
-                )
+        # The look is carried by the video recipe, applied to every frame of the
+        # finished visual track, so the frame itself is left alone: treating the
+        # keyframe and then the reel would posterise the same picture twice.
+        await log_fn(
+            "stage_style",
+            f"[{shot_id}] Look carried by the video recipe: {style.label}",
+            {"shot": shot_id},
+        )
 
         if not skip_generation or not raw_clip_path.exists():
             await log_fn(
@@ -767,6 +756,35 @@ async def render_timeline_project(
     if burn_subs and ass_path.stat().st_size > 0:
         escaped_ass = str(ass_path.resolve()).replace("\\", "/").replace(":", "\\:")
         vf_final.append(f"subtitles=filename='{escaped_ass}'")
+
+    # The style is a locked recipe applied to every frame of the visual track,
+    # before the captions are burned, so the type is never treated or grained.
+    try:
+        from stylevideo import export_graph as style_graph
+
+        styled_track = project_dir / "video_track_styled.mp4"
+        await run_cmd(
+            [
+                "ffmpeg", "-y", "-i", str(video_track),
+                "-filter_complex", style_graph(style.id),
+                "-map", "[v]", "-an",
+                "-c:v", "libx264", "-crf", "18", "-preset", "veryfast",
+                "-pix_fmt", "yuv420p", "-threads", "2",
+                str(styled_track),
+            ]
+        )
+        video_track = styled_track
+        await log_fn(
+            "stage_style_video",
+            f"Look applied to every frame of the reel: {style.label}",
+            {"style": style.id},
+        )
+    except Exception as exc:
+        await log_fn(
+            "stage_style_video",
+            f"Video look skipped, frames ship untreated ({exc})",
+            {"style": style.id},
+        )
 
     cmd_mux = ["ffmpeg", "-y", "-i", str(video_track), "-i", str(mixed_audio)]
     if vf_final:
