@@ -236,6 +236,7 @@ def write_ass(
                 )
             needs_scrim = cap.scrim or bright > 0.60 or busy > 0.26
             fade_ms = int(round(cap.fade_ms))
+            fsp = 0.0 if item["arabic"] else cap.tracking
             x = int(width / 2)
             border_style = 3 if needs_scrim else 1
             bord = max(outline, int(round(size * 0.30))) if needs_scrim else outline
@@ -243,7 +244,7 @@ def write_ass(
                 "{\\an2\\move(%d,%d,%d,%d,0,%d)\\fad(%d,%d)\\fn%s\\fs%d\\fsp%s"
                 "\\bord%s\\shad%s\\b%d}"
                 % (x, y + rise, x, y, fade_ms, fade_ms, fade_ms, item["font_name"], size,
-                   cap.tracking, bord, shadow, border_style)
+                   fsp, bord, shadow, border_style)
             )
             body = "\\N".join(wrapped)
             lines.append(
