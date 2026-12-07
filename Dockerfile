@@ -12,7 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY main.py router.py pipeline.py primitives.py styles.py stylefx.py stylevideo.py ./
+COPY main.py router.py pipeline.py primitives.py styles.py stylefx.py stylevideo.py caption_spec.json ./
 COPY --from=ui /ui/dist ./ui/dist
 RUN mkdir -p /usr/share/fonts/truetype/studio && python3 - <<'PYEOF'
 import urllib.request, os
