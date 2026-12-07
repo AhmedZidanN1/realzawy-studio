@@ -107,32 +107,38 @@ def _hand_out_durable(timeline: dict) -> dict:
     return timeline
 
 
-def _restore_durable_link(timeline: dict) -> bool:
+def _restore_durable_link(timeline: dict) -> tuple:
     """A durable record is the delivery; the handed-out link must survive a restart.
 
     The link lives in two places on purpose: the durable record and the
     output_url the studio hands out. If a restart, a re-render or an older
     writer leaves one of them behind, the record is still the truth and the
     handed-out link is rebuilt from it rather than silently going missing.
-    Returns True when it had to repair.
+    Returns (repaired, previous_value) so the caller can log both sides.
     """
     if not isinstance(timeline, dict):
-        return False
+        return False, None
     durable = timeline.get("durable") or {}
     url = durable.get("url")
-    if not url:
-        return False
-    if timeline.get("output_url") != url:
+    # Narrow on purpose: the only link this will ever restore is one that is
+    # already recorded as the durable copy, as an https address. It is never
+    # derived from an id, a path, or a plausible shape. A read must not invent
+    # a delivery, only hand back one that exists.
+    if not isinstance(url, str) or not url.startswith("https://"):
+        return False, None
+    previous = timeline.get("output_url")
+    if previous != url:
         timeline["output_url"] = url
         timeline.pop("output_pending_durable", None)
-        return True
-    return False
+        return True, previous
+    return False, previous
 
 
 async def _repair_timeline(project_id: str, timeline_json: str) -> dict:
     """Hand out the timeline with the durable link present, repairing it if needed."""
     timeline = json.loads(timeline_json) if timeline_json else {}
-    if _restore_durable_link(timeline):
+    repaired, previous = _restore_durable_link(timeline)
+    if repaired:
         async with aiosqlite.connect(DB_PATH) as db:
             await db.execute(
                 "UPDATE projects SET timeline_json = ?, updated_at = ? WHERE id = ?",
@@ -141,8 +147,12 @@ async def _repair_timeline(project_id: str, timeline_json: str) -> dict:
             await db.commit()
         await append_log(
             project_id, "durable_link_restored",
-            "the handed-out link was rebuilt from the durable record",
-            {"url": timeline.get("output_url", "")},
+            "the handed-out link was missing or wrong and was rebuilt from the durable record",
+            {
+                "expected": timeline.get("output_url", ""),
+                "got": previous,
+                "source": "timeline.durable.url",
+            },
         )
     return timeline
 
