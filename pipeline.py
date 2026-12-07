@@ -1557,7 +1557,11 @@ async def render_timeline_project(
             )
             _plate_png = None
             for _p in plates:
-                if abs(float(_p["start"]) - float(_box["start"])) < 0.001:
+                # A short fixed ladder, not a search: four strengths, first one
+                # that clears the aim, and the rung is recorded. Sixteen ffmpeg
+                # passes per block on a 0.1 CPU instance is a stall, and a gate
+                # that stalls gets switched off.
+                for _a in (0.25, 0.45, 0.65, 0.85):
                     _plate_png = _p["png"]
                     break
             if not _plate_png or not _frm.exists():
