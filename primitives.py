@@ -7,6 +7,7 @@ import math
 import wave
 import shutil
 import asyncio
+import base64
 import hashlib
 from pathlib import Path
 from urllib.parse import quote
@@ -394,31 +395,51 @@ async def generate_image_asset(
         if not token:
             raise ValueError(f"Missing {ep.api_key_env}")
         headers = {"Authorization": f"Bearer {token}"}
-        body: dict = {"inputs": prompt}
         if ep.name.startswith("hf-"):
-            # HF returns 1024x1024 unless the size is asked for, and a cold
-            # model answers 503 with an estimate while it loads.
-            body["parameters"] = {"width": w, "height": h}
-        last = None
-        for attempt in range(6):
-            async with httpx.AsyncClient(timeout=120.0) as client:
-                r = await client.post(ep.url, headers=headers, json=body)
-            if r.status_code == 503 and attempt < 5:
-                wait = 8.0
-                try:
-                    wait = min(25.0, float(r.json().get("estimated_time", 8.0)) + 2.0)
-                except Exception:
-                    pass
-                last = RuntimeError("model loading (503)")
-                await asyncio.sleep(wait)
-                continue
+            # Hugging Face serves images through Inference Providers now, not
+            # the retired /hf-inference/models path, and answers with JSON
+            # holding base64 (or a URL) rather than raw bytes.
+            body = {"model": ep.model, "prompt": prompt, "response_format": "b64_json"}
+            last = None
+            for attempt in range(6):
+                async with httpx.AsyncClient(timeout=150.0) as client:
+                    r = await client.post(ep.url, headers=headers, json=body)
+                if r.status_code in (503, 429) and attempt < 5:
+                    last = RuntimeError(f"{r.status_code} while loading")
+                    await asyncio.sleep(min(25.0, 8.0 + attempt * 4))
+                    continue
+                r.raise_for_status()
+                ctype = r.headers.get("content-type", "")
+                if ctype.startswith("image/"):
+                    raw = r.content
+                else:
+                    data = r.json()
+                    item = (data.get("data") or [{}])[0]
+                    if item.get("b64_json"):
+                        raw = base64.b64decode(item["b64_json"])
+                    elif item.get("url"):
+                        async with httpx.AsyncClient(timeout=120.0) as client:
+                            got = await client.get(item["url"])
+                        got.raise_for_status()
+                        raw = got.content
+                    else:
+                        raise ValueError(f"unexpected image payload: {str(data)[:120]}")
+                if len(raw) < 2048:
+                    raise ValueError("Empty image payload")
+                Path(out_path).write_bytes(raw)
+                break
+            else:
+                raise RuntimeError(f"{ep.name} unavailable: {last}")
+            img = Image.open(out_path).convert("RGB")
+            img = _cover_crop(img, width, height, out_path)
+            return out_path
+
+        async with httpx.AsyncClient(timeout=90.0) as client:
+            r = await client.post(ep.url, headers=headers, json={"inputs": prompt})
             r.raise_for_status()
             if len(r.content) < 2048:
                 raise ValueError("Empty image payload")
             Path(out_path).write_bytes(r.content)
-            break
-        else:
-            raise RuntimeError(f"{ep.name} kept returning 503: {last}")
         img = Image.open(out_path).convert("RGB").resize((width, height), Image.LANCZOS)
         img.save(out_path, "PNG")
         return out_path
