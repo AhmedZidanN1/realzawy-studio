@@ -65,7 +65,7 @@ PYEOF
 # The caption spec is loaded when styles.py is imported, so a missing or stale
 # file stops the container from starting. Fail the build here instead of the
 # boot, and name the file while doing it.
-RUN python3 -c "import styles; s = styles.caption_spec(); assert s['ink_height_ratio'] == 0.0229 and s['ink_bottom_ratio'] == 0.805, s; print('caption spec loaded:', s['ink_height_ratio'], s['ink_bottom_ratio'])"
+RUN python3 -c "import styles; s = styles.caption_spec(); assert s['ink_height_ratio'] == 0.0305 and s['ink_bottom_ratio'] == 0.805, s; print('caption spec loaded:', s['ink_height_ratio'], s['ink_bottom_ratio'])"
 # The lanes are styles now: five more ids, and each one owns its own face file.
 # This fails the build if a lane is missing from the table, or if the caption path
 # would resolve it to anything other than a file in the studio directory, which is
