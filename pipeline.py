@@ -537,13 +537,19 @@ def _scrim_plate(out_png, box: dict, width: int, height: int, alpha: float) -> d
     right = min(width, int(box["right"]) + pad_x)
     bottom = min(height, int(box["bottom"]) + pad_y)
     w, h = max(1, right - left), max(1, bottom - top)
-    mask = Image.new("L", (w, h), 0)
-    ImageDraw.Draw(mask).rectangle([0, 0, w - 1, h - 1], fill=255)
+    # The canvas carries a margin as wide as the blur. Without it the rectangle
+    # fills its own canvas, the blur only softens a border that is clipped, and
+    # the scrim lands as a hard-edged plate. That is exactly what happened:
+    # every scrim PNG came out with one alpha value, minimum equal to maximum.
+    m = feather * 2
+    cw, ch = w + 2 * m, h + 2 * m
+    mask = Image.new("L", (cw, ch), 0)
+    ImageDraw.Draw(mask).rectangle([m, m, m + w - 1, m + h - 1], fill=255)
     mask = mask.filter(ImageFilter.GaussianBlur(feather))
-    plate = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    plate = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
     plate.putalpha(mask.point(lambda v: int(v * alpha)))
     plate.save(out_png)
-    return {"png": str(out_png), "left": left, "top": top}
+    return {"png": str(out_png), "left": left - m, "top": top - m}
 
 
 def _caption_refusal(line, measured, avail, frame_w, size, face, lane, why) -> str:
@@ -1607,13 +1613,18 @@ async def render_timeline_project(
                  "-frames:v", "1", str(_frm)]
             )
             _plate_png = None
+            _plate_left = 0
+            _plate_top = 0
             for _p in plates:
-                # A short fixed ladder, not a search: four strengths, first one
-                # that clears the aim, and the rung is recorded. Sixteen ffmpeg
-                # passes per block on a 0.1 CPU instance is a stall, and a gate
-                # that stalls gets switched off.
-                for _a in (0.25, 0.45, 0.65, 0.85):
+                # The plate that belongs to THIS block. A ladder pasted over this
+                # match, in the commit that capped the scrim solve, left every
+                # block graded against the first block's plate: the wrong mask at
+                # the wrong position, which is why the numbers disagreed with the
+                # frames.
+                if abs(float(_p["start"]) - float(_box["start"])) < 0.001:
                     _plate_png = _p["png"]
+                    _plate_left = int(_p["left"])
+                    _plate_top = int(_p["top"])
                     break
             if not _plate_png or not _frm.exists():
                 continue
@@ -1649,6 +1660,12 @@ async def render_timeline_project(
                 "scrim_alpha": round(_alpha, 2),
                 "contrast_after": _after["ratio"],
                 "size": _box.get("size"),
+                # The box the gate sampled and where the plate was drawn. Two
+                # rounds of numbers were graded off the block because these were
+                # never written down together.
+                "box": [int(_box.get("top", 0)), int(_box.get("left", 0)),
+                        int(_box.get("right", 0)), int(_box.get("bottom", 0))],
+                "plate_at": [_plate_left, _plate_top],
             }
             if gate_worst is None or _row["contrast_after"] < gate_worst["contrast_after"]:
                 gate_worst = _row
@@ -1785,7 +1802,7 @@ async def render_timeline_project(
             _med = sorted(x["frame_ratio"] for x in _pair)[len(_pair) // 2]
             timeline["caption_size_pair"] = {
                 "target_ratio": 0.0260,
-                "plate_ratio": round(float(spec.get("ink_height_ratio", 0)), 4),
+                "plate_ratio": round(float(caption_spec().get("ink_height_ratio", 0)), 4),
                 "blocks": _pair,
                 "frame_median_ratio": _med,
                 "ok": abs(_med - 0.0260) <= 0.0026,
@@ -1793,7 +1810,7 @@ async def render_timeline_project(
             await log_fn(
                 "caption_size_pair",
                 "Caption size: plate solved to %.4f, finished frame measured %.4f (target 0.0260)"
-                % (float(spec.get("ink_height_ratio", 0)), _med),
+                % (float(caption_spec().get("ink_height_ratio", 0)), _med),
                 timeline["caption_size_pair"],
             )
             if not timeline["caption_size_pair"]["ok"]:
