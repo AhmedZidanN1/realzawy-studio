@@ -394,12 +394,31 @@ async def generate_image_asset(
         if not token:
             raise ValueError(f"Missing {ep.api_key_env}")
         headers = {"Authorization": f"Bearer {token}"}
-        async with httpx.AsyncClient(timeout=90.0) as client:
-            r = await client.post(ep.url, headers=headers, json={"inputs": prompt})
+        body: dict = {"inputs": prompt}
+        if ep.name.startswith("hf-"):
+            # HF returns 1024x1024 unless the size is asked for, and a cold
+            # model answers 503 with an estimate while it loads.
+            body["parameters"] = {"width": w, "height": h}
+        last = None
+        for attempt in range(6):
+            async with httpx.AsyncClient(timeout=120.0) as client:
+                r = await client.post(ep.url, headers=headers, json=body)
+            if r.status_code == 503 and attempt < 5:
+                wait = 8.0
+                try:
+                    wait = min(25.0, float(r.json().get("estimated_time", 8.0)) + 2.0)
+                except Exception:
+                    pass
+                last = RuntimeError("model loading (503)")
+                await asyncio.sleep(wait)
+                continue
             r.raise_for_status()
             if len(r.content) < 2048:
                 raise ValueError("Empty image payload")
             Path(out_path).write_bytes(r.content)
+            break
+        else:
+            raise RuntimeError(f"{ep.name} kept returning 503: {last}")
         img = Image.open(out_path).convert("RGB").resize((width, height), Image.LANCZOS)
         img.save(out_path, "PNG")
         return out_path
