@@ -12,7 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY main.py router.py pipeline.py primitives.py styles.py stylefx.py stylevideo.py caption_spec.json ./
+COPY main.py router.py pipeline.py primitives.py styles.py stylefx.py stylevideo.py caption_spec.json lanes.json lanes.py ./
 COPY --from=ui /ui/dist ./ui/dist
 RUN mkdir -p /usr/share/fonts/truetype/studio && python3 - <<'PYEOF'
 import urllib.request, os
@@ -20,7 +20,6 @@ base = "https://github.com/google/fonts/raw/main/ofl/"
 files = {
     "Cairo.ttf": base + "cairo/Cairo%5Bslnt,wght%5D.ttf",
     "Tajawal-Bold.ttf": base + "tajawal/Tajawal-Bold.ttf",
-    "Almarai-Bold.ttf": base + "almarai/Almarai-Bold.ttf",
     "Changa.ttf": base + "changa/Changa%5Bwght%5D.ttf",
     "ElMessiri.ttf": base + "elmessiri/ElMessiri%5Bwght%5D.ttf",
     "ReemKufi.ttf": base + "reemkufi/ReemKufi%5Bwght%5D.ttf",
@@ -40,7 +39,7 @@ RUN fc-cache -f >/dev/null 2>&1 || true
 # the file changes upstream, two builds measure different bytes and the size
 # comparison silently means nothing. These overwrite whatever the download above
 # left, and sha256sum -c fails the build if a byte differs.
-COPY NotoNaskhArabic.ttf Changa.ttf /usr/share/fonts/truetype/studio/
+COPY NotoNaskhArabic.ttf Changa.ttf IBMPlexSansArabic.ttf Almarai-Bold.ttf Alexandria.ttf ReadexPro.ttf /usr/share/fonts/truetype/studio/
 COPY FONTS.sha256 /app/FONTS.sha256
 RUN cd /usr/share/fonts/truetype/studio && sha256sum -c /app/FONTS.sha256
 # A caption that loses a glyph fails here, at build time, instead of shipping a
@@ -67,6 +66,25 @@ PYEOF
 # file stops the container from starting. Fail the build here instead of the
 # boot, and name the file while doing it.
 RUN python3 -c "import styles; s = styles.caption_spec(); assert s['ink_height_ratio'] == 0.0284 and s['ink_bottom_ratio'] == 0.805, s; print('caption spec loaded:', s['ink_height_ratio'], s['ink_bottom_ratio'])"
+# The lanes are styles now: five more ids, and each one owns its own face file.
+# This fails the build if a lane is missing from the table, or if the caption path
+# would resolve it to anything other than a file in the studio directory, which is
+# the difference between a caption and a row of empty boxes in a published reel.
+RUN python3 - <<'PYEOF'
+import styles, lanes, pipeline
+from pathlib import Path
+ids = [s.id for s in styles.STYLES]
+want = ("laqta", "sakina", "scroll", "shawt", "warsha")
+assert len(ids) == 14, ids
+assert all(w in ids for w in want), ids
+studio = Path("/usr/share/fonts/truetype/studio")
+sample = "\u063a\u0631\u0648\u0628 \u0639\u0644\u0649 \u0643\u0648\u0631\u0646\u064a\u0634 \u0627\u0644\u0646\u064a\u0644 \u0641\u064a \u0627\u0644\u0642\u0627\u0647\u0631\u0629"
+for w in want:
+    face = styles.FACES[w]
+    path, family = pipeline._caption_face(sample, face["family"], face["bold"])
+    assert path and Path(path).parent == studio, (w, path)
+    print("lane", w, "face", family, "file", Path(path).name)
+PYEOF
 RUN mkdir -p /data && chmod 777 /data
 ENV PORT=7860 DATA_DIR=/data UI_DIST=/app/ui/dist PYTHONUNBUFFERED=1
 EXPOSE 7860
