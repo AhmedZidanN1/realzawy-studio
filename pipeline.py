@@ -1,3 +1,4 @@
+import math
 import os
 import json
 import subprocess
@@ -463,7 +464,7 @@ def write_caption_pngs(
     spec = caption_spec()
     side = int(round(width * 0.085))
     avail = width - side * 2
-    band_size = max(16, int(round(height * spec["size_ratio"])))
+    target_ink = max(8, int(round(height * spec["ink_height_ratio"])))
     band_bottom = int(round(height * spec["ink_bottom_ratio"]))
     blur = max(2, int(round(spec["shadow_blur_px"] * height / 1920.0)))
     offset = max(1, int(round(spec["shadow_offset_px"] * height / 1920.0)))
@@ -582,14 +583,26 @@ def write_caption_pngs(
         # One line, shown whole. If it cannot sit inside the frame at the band
         # size, this line shrinks to fit; it never stacks into a second row and
         # it never runs off the edge.
-        line_size = band_size
+        # The band is set by the ink it has to produce, not by a font size: the
+        # line is drawn, its ink measured, and the size adjusted until that ink
+        # is the target height. A size picked by eye is how the type drifts small.
+        line_size = max(12, int(round(target_ink / 0.88)))
         font = _open_face(fpath, line_size, face_family, bold)
+        plate = draw_plate(line, font, rtl, cap.colour, f"{sc.get('id')}_{index}")
+        for _fit in range(4):
+            ink_h = max(1, plate["ink_h"])
+            if abs(ink_h - target_ink) <= 1:
+                break
+            line_size = max(12, int(round(line_size * target_ink / ink_h)))
+            font = _open_face(fpath, line_size, face_family, bold)
+            plate = draw_plate(line, font, rtl, cap.colour, f"{sc.get('id')}_{index}")
+        # Width is the only reason to shrink below that: the line stays one line.
         b = measure(line, font, rtl)
         while (b[2] - b[0]) > avail and line_size > 16:
             line_size -= 2
             font = _open_face(fpath, line_size, face_family, bold)
+            plate = draw_plate(line, font, rtl, cap.colour, f"{sc.get('id')}_{index}")
             b = measure(line, font, rtl)
-        plate = draw_plate(line, font, rtl, cap.colour, f"{sc.get('id')}_{index}")
         left = max(0, int(round(width / 2 - (plate["ink_left"] + plate["ink_right"]) / 2)))
         top = band_bottom - plate["ink_bottom"]
         boxes.append(
@@ -621,7 +634,7 @@ def write_caption_pngs(
         face_used = face_family
 
         if second_word:
-            word_font = _open_face(fpath, band_size, face_family, bold)
+            word_font = _open_face(fpath, max(12, int(round(target_ink / 0.88))), face_family, bold)
             word_plate = draw_plate(
                 second_word, word_font, rtl, cap.second_colour or cap.colour,
                 f"{sc.get('id')}_{index}_word",
@@ -689,12 +702,19 @@ def caption_bed(boxes: list[dict], width: int, height: int, assets_dir, out_path
         bed = Image.new("RGBA", (width, band_h), (0, 0, 0, 0))
         px = bed.load()
         peak = 132 if bright > 0.62 else 96
+        feather = max(1.0, width * 0.14)
         for y in range(band_h):
             t = y / max(1, band_h - 1)
-            # soft fall-off: nothing at the top edge, deepest under the type
-            a = int(peak * (t ** 1.6))
+            # A bed with an edge reads as a box floating over the picture. This
+            # one is zero at the first row and the last, so there is no line to
+            # see: it is deepest under the type and gone by the band's ends.
+            v = math.sin(math.pi * t) ** 1.2
             for x in range(width):
-                px[x, y] = (6, 6, 10, a)
+                edge = min(x, width - 1 - x) / feather
+                hfade = 1.0 if edge >= 1.0 else edge * edge * (3 - 2 * edge)
+                a = int(round(peak * v * hfade))
+                if a:
+                    px[x, y] = (6, 6, 10, a)
         bed.save(out_path, "PNG")
         return {"path": out_path, "top": top, "bottom": bottom}
     except Exception:
