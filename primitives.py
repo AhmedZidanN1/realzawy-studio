@@ -399,7 +399,8 @@ async def generate_image_asset(
             # Hugging Face serves images through Inference Providers now, not
             # the retired /hf-inference/models path, and answers with JSON
             # holding base64 (or a URL) rather than raw bytes.
-            body = {"model": ep.model, "prompt": prompt, "response_format": "b64_json"}
+            headers = {"Authorization": f"Bearer {token}", "Accept": "image/png"}
+            body = {"inputs": prompt, "parameters": {"width": int(width), "height": int(height)}}
             last = None
             for attempt in range(6):
                 async with httpx.AsyncClient(timeout=150.0) as client:
