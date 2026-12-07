@@ -232,6 +232,43 @@ async def keep_awake_loop():
             pass
 
 
+@app.get("/api/caption/reference")
+async def caption_reference(style: str = "cinematic", height: int = 1920, width: int = 1080):
+    """The size the studio solves for a face at a target ink height.
+
+    The other build draws its own captions, so the number both builds have to
+    agree on is the solved size rather than a copy of the arithmetic. This runs
+    the render's own solve, so what it returns is what a reel would use.
+    """
+    import tempfile
+
+    from pipeline import write_caption_pngs
+    from styles import caption_spec, get_style
+
+    spec = caption_spec()
+    target_ink = max(8, int(round(height * spec["ink_height_ratio"])))
+    scenes = [
+        {"id": "shot_01", "subtitle": "\u0633\u0637\u0631 \u0648\u0627\u062d\u062f \u0628\u064a\u062a\u0642\u0631\u0627 \u0645\u0646 \u0645\u0633\u0627\u0641\u0629", "duration": 1.0}
+    ]
+    out = Path(tempfile.mkdtemp(prefix="caption-reference-"))
+    boxes, _plates, face = await asyncio.to_thread(
+        write_caption_pngs, scenes, out, width, height, get_style(style), out, 30
+    )
+    if not boxes:
+        raise HTTPException(status_code=500, detail="no caption block was drawn")
+    return {
+        "spec_version": 1,
+        "style": style,
+        "face": face,
+        "width": width,
+        "height": height,
+        "target_ink": target_ink,
+        "size": boxes[0].get("reel_size"),
+        "median_ink": boxes[0].get("median_ink"),
+        "ink_bottom_ratio": round(boxes[0]["bottom"] / float(height), 4),
+    }
+
+
 @app.on_event("startup")
 async def _start_keepawake():
     asyncio.create_task(keep_awake_loop())
