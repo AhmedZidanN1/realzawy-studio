@@ -1,8 +1,8 @@
 {
   "spec_version": 1,
   "read_by": "styles.py",
-  "read_by_sha256": "9bda8e9400e8b051a34f9232480aeb61bb356ffb21d7a527c127c3bab317d115",
-  "note": "The caption band for every reel. Both studios read this file; no style and no lane carries its own size, bottom line or bed. Values are ratios of frame height except the fade frames (at 30fps), the shadow pixels (measured at 1920) and lines.",
+  "read_by_sha256": "8f0451426302e0468cb583fa7baba4d577d3daac2134e11e2a5562983f661b97",
+  "note": "The caption band for every reel. Both studios read this file; no style and no lane carries its own size, bottom line or bed. Values are ratios of frame height except the fade frames (at 30fps), the shadow pixels (measured at 1920) and lines. read_by_sha256 is the sha256 of the committed styles.py exactly as it sits in the repo, byte for byte.",
   "ink_height_ratio": 0.0284,
   "ink_bottom_ratio": 0.805,
   "shadow_blur_px": 12.0,
