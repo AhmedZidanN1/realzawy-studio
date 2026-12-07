@@ -6,6 +6,7 @@ import httpx
 from pathlib import Path
 from router import FreeTierRouter
 from styles import Style, build_visual_prompt, get_style
+from stylefx import has_treatment, stylize
 from primitives import (
     english_visual_prompt,
     no_person_guard,
@@ -566,6 +567,23 @@ async def render_timeline_project(
                             f"[{shot_id}] Retry failed ({exc}); keeping the first frame",
                             {"shot": shot_id},
                         )
+
+        # The provider ignores the style, so the look is applied to the frame
+        # itself before any motion is generated from it.
+        if has_treatment(style) and img_path.exists():
+            try:
+                stylize(img_path, style)
+                await log_fn(
+                    "stage_style",
+                    f"[{shot_id}] Look applied to the frame: {style.label}",
+                    {"shot": shot_id},
+                )
+            except Exception as exc:
+                await log_fn(
+                    "stage_style",
+                    f"[{shot_id}] Look could not be applied ({exc})",
+                    {"shot": shot_id},
+                )
 
         if not skip_generation or not raw_clip_path.exists():
             await log_fn(
