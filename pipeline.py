@@ -36,6 +36,41 @@ ASPECT_PRESETS = {
 }
 
 
+
+NEAR_DUPLICATE_DIFF = 0.10
+
+
+def _frame_diff(a_path, b_path) -> float:
+    """Mean absolute difference of two frames: 0.0 identical, 1.0 opposite.
+
+    Picture only. The caption band is cropped away before the comparison,
+    because two shots are not made different by the words over them and a
+    caption change between them would otherwise hide how alike they are.
+    """
+    from PIL import Image
+
+    def gray(path):
+        return Image.open(path).convert("L").tobytes()
+
+    a, b = gray(a_path), gray(b_path)
+    return sum(abs(x - y) for x, y in zip(a, b)) / (255.0 * len(a))
+
+
+async def clip_pair_difference(prev_clip, next_clip, tmp_dir) -> float:
+    """Difference between the last frame of one clip and the first of the next."""
+    shots = []
+    for i, (clip, tail) in enumerate(((prev_clip, True), (next_clip, False))):
+        out = tmp_dir / ("pairdiff_%d.png" % i)
+        seek = ["-sseof", "-0.20"] if tail else ["-ss", "0"]
+        await run_cmd(
+            [
+                "ffmpeg", "-y", *seek, "-i", str(clip), "-frames:v", "1",
+                "-vf", "crop=iw:trunc(ih*0.70/2)*2:0:0,scale=64:80", str(out),
+            ]
+        )
+        shots.append(out)
+    return _frame_diff(shots[0], shots[1])
+
 def subtitle_font_name() -> str:
     candidates = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
@@ -1445,6 +1480,39 @@ async def render_timeline_project(
             ]
         )
         voice_segments.append(padded_voice)
+
+    # Two shots that look alike do not read as a cut. A dissolve between near
+    # identical pictures is invisible, and a hard cut between them reads as the
+    # reel stumbling, because a viewer cannot tell that apart from a bad join.
+    # Measure each pair before the stitch and say so: the fix belongs in which
+    # clips were chosen, not in the transition that would paper over it.
+    duplicate_pairs = []
+    if len(rendered_clips) > 1:
+        pair_tmp = project_dir / "pairdiff"
+        pair_tmp.mkdir(exist_ok=True)
+        for _i in range(1, len(rendered_clips)):
+            _diff = await clip_pair_difference(rendered_clips[_i - 1], rendered_clips[_i], pair_tmp)
+            _prev = scenes[_i - 1].get("id", "shot_%02d" % _i)
+            _next = scenes[_i].get("id", "shot_%02d" % (_i + 1))
+            _near = _diff < NEAR_DUPLICATE_DIFF
+            await log_fn(
+                "clip_near_duplicate" if _near else "clip_pair_difference",
+                (
+                    "%s -> %s are near duplicates (%.3f): a transition between them will not read as a cut" % (_prev, _next, _diff)
+                    if _near
+                    else "%s -> %s differ by %.3f" % (_prev, _next, _diff)
+                ),
+                {
+                    "prev": _prev,
+                    "next": _next,
+                    "diff": round(_diff, 4),
+                    "threshold": NEAR_DUPLICATE_DIFF,
+                    "near_duplicate": _near,
+                },
+            )
+            if _near:
+                duplicate_pairs.append({"prev": _prev, "next": _next, "diff": round(_diff, 4)})
+    timeline["duplicate_pairs"] = duplicate_pairs
 
     await log_fn("stage_assemble", "Stitching cuts & transitions", {})
     video_track = project_dir / "video_track.mp4"
