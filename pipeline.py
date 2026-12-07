@@ -570,7 +570,10 @@ async def render_timeline_project(
 
         # The provider ignores the style, so the look is applied to the frame
         # itself before any motion is generated from it.
-        if has_treatment(style) and img_path.exists():
+        # A model that draws the style itself must not be posterised on top of it.
+        provider_name = str(sc.get("image_provider") or "")
+        style_drawn_by_model = provider_name.startswith("hf-")
+        if has_treatment(style) and not style_drawn_by_model and img_path.exists():
             try:
                 stylize(img_path, style)
                 await log_fn(
