@@ -579,3 +579,47 @@ async def interpolate_fps_if_needed(in_mp4: str, out_mp4: str, target_fps: int) 
         return out_mp4
     shutil.copy2(in_mp4, out_mp4)
     return out_mp4
+
+
+# --- subject check ---------------------------------------------------------
+#
+# A free image model will happily put a posed person into a shot of a river at
+# sunset. The script line decides whether a person belongs in the frame: if it
+# names one, the shot may have one; if it does not, a face in the frame is a
+# wrong picture, not a style choice.
+
+_PERSON_WORDS = (
+    " man", " woman", " girl", " boy", " person", " people", " portrait",
+    " child", " kid", " children", " face", " crowd", " family", " sheikh",
+    " imam", " worker", " farmer", " fisherman", " sailor", " driver",
+    " dancer", " singer", " bride", " groom", " mother", " father", " baby",
+    " soldier", " student", " teacher", " doctor", " chef", " player",
+)
+
+
+def wants_person(text: str) -> bool:
+    t = " " + " ".join((text or "").lower().split()) + " "
+    return any(w in t for w in _PERSON_WORDS)
+
+
+def skin_fraction(path) -> float:
+    """Share of the subject area covered by skin tones. Cheap, deterministic,
+    no model: a posed portrait scores high, water and sky score near zero."""
+    try:
+        from PIL import Image
+
+        im = Image.open(path).convert("YCbCr")
+        w, h = im.size
+        box = im.crop((int(w * 0.15), int(h * 0.05), int(w * 0.85), int(h * 0.80)))
+        box.thumbnail((160, 160))
+        px = list(box.getdata())
+        if not px:
+            return 0.0
+        hits = sum(1 for y, cb, cr in px if 77 <= cb <= 133 and 133 <= cr <= 176 and y > 60)
+        return hits / len(px)
+    except Exception:
+        return 0.0
+
+
+def no_person_guard(subject_en: str) -> str:
+    return "" if wants_person(subject_en) else ", empty scene, no people, no faces, no portrait"
