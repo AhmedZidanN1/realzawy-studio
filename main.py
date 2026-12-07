@@ -259,7 +259,7 @@ async def providers():
 
 
 @app.get("/api/providers/probe")
-async def probe_providers(modality: str = "llm", limit: int = 5):
+async def probe_providers(modality: str = "llm", limit: int = 5, models: str = ""):
     """Ask Hugging Face which models it actually serves on the free tier, then
     call them. A key that is set proves nothing; a call that answers does."""
     import httpx
@@ -293,6 +293,11 @@ async def probe_providers(modality: str = "llm", limit: int = 5):
                 listed = [m.get("id") for m in listing.json() if m.get("id")]
             except Exception:
                 listed = []
+        # The provider filter is not always honoured: a model id can be passed
+        # in explicitly, which is the only way to be sure what was called.
+        explicit = [m.strip() for m in (models or "").split(",") if m.strip()]
+        if explicit:
+            listed = explicit
         for model_id in listed:
             started = time.time()
             try:
