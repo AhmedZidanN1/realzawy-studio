@@ -14,6 +14,28 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY main.py router.py pipeline.py primitives.py styles.py stylefx.py stylevideo.py ./
 COPY --from=ui /ui/dist ./ui/dist
+RUN mkdir -p /usr/share/fonts/truetype/studio && python3 - <<'PYEOF'
+import urllib.request, os
+base = "https://github.com/google/fonts/raw/main/ofl/"
+files = {
+    "Cairo.ttf": base + "cairo/Cairo%5Bslnt,wght%5D.ttf",
+    "Tajawal-Bold.ttf": base + "tajawal/Tajawal-Bold.ttf",
+    "Almarai-Bold.ttf": base + "almarai/Almarai-Bold.ttf",
+    "Changa.ttf": base + "changa/Changa%5Bwght%5D.ttf",
+    "ElMessiri.ttf": base + "elmessiri/ElMessiri%5Bwght%5D.ttf",
+    "ReemKufi.ttf": base + "reemkufi/ReemKufi%5Bwght%5D.ttf",
+    "Lemonada.ttf": base + "lemonada/Lemonada%5Bwght%5D.ttf",
+    "Amiri-Regular.ttf": base + "amiri/Amiri-Regular.ttf",
+    "Amiri-Bold.ttf": base + "amiri/Amiri-Bold.ttf",
+    "NotoKufiArabic.ttf": "https://github.com/google/fonts/raw/main/ofl/notokufiarabic/NotoKufiArabic%5Bwght%5D.ttf",
+    "NotoNaskhArabic.ttf": "https://github.com/google/fonts/raw/main/ofl/notonaskharabic/NotoNaskhArabic%5Bwght%5D.ttf",
+}
+for name, url in files.items():
+    dest = "/usr/share/fonts/truetype/studio/" + name
+    urllib.request.urlretrieve(url, dest)
+    print("font", name, os.path.getsize(dest))
+PYEOF
+RUN fc-cache -f >/dev/null 2>&1 || true
 RUN mkdir -p /data && chmod 777 /data
 ENV PORT=7860 DATA_DIR=/data UI_DIST=/app/ui/dist PYTHONUNBUFFERED=1
 EXPOSE 7860
