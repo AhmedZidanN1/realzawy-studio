@@ -464,11 +464,13 @@ def _frame_contrast(frame_png, box: dict, plate_png: str, inset_x: int = 0, inse
     w = min(w, frame.shape[1] - left)
     glyph = glyph[:h, :w]
     patch = frame[top:top + h, left:left + w]
+    plate_rgb = np.asarray(Image.open(plate_png).convert("RGB")).astype(float)[:h, :w]
     # the core: what is left after the margin and the feather are taken off
     if inset_y or inset_x:
         if h > 2 * inset_y + 4 and w > 2 * inset_x + 4:
             glyph = glyph[inset_y:h - inset_y, inset_x:w - inset_x]
             patch = patch[inset_y:h - inset_y, inset_x:w - inset_x]
+            plate_rgb = plate_rgb[inset_y:h - inset_y, inset_x:w - inset_x]
     if not glyph.any() or glyph.all():
         return {"ratio": 0.0, "glyph": 0.0, "bg": 0.0, "core_px": int(glyph.size)}
 
@@ -477,8 +479,14 @@ def _frame_contrast(frame_png, box: dict, plate_png: str, inset_x: int = 0, inse
         c = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
         return 0.2126 * c[:, :, 0] + 0.7152 * c[:, :, 1] + 0.0722 * c[:, :, 2]
 
+    # Glyph luminance comes from the plate, not from the frame. The frame this
+    # gate samples is the track before the caption plates are composited, so the
+    # pixels where the type will land are still plain background: reading them
+    # made glyph and background the same pixels and every block reported 1.00:1,
+    # before and after the scrim. The plate's own fill is the type; the frame
+    # supplies only what sits behind it.
     L = _lum(patch)
-    gl = float(L[glyph].mean())
+    gl = float(_lum(plate_rgb)[glyph].mean())
     bg = float(np.median(L[~glyph]))
     ratio = (max(gl, bg) + 0.05) / (min(gl, bg) + 0.05)
     return {"ratio": round(ratio, 2), "glyph": round(gl, 3), "bg": round(bg, 3), "core_px": int(glyph.size)}
