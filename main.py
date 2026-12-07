@@ -233,16 +233,22 @@ async def keep_awake_loop():
 
 
 @app.get("/api/caption/reference")
-async def caption_reference(style: str = "cinematic", height: int = 1920, width: int = 1080):
+async def caption_reference(style: str = "cinematic", height: int = 1920, width: int = 1080, text: str = ""):
     """The size the studio solves for a face at a target ink height.
 
     The other build draws its own captions, so the number both builds have to
     agree on is the solved size rather than a copy of the arithmetic. This runs
     the render's own solve, so what it returns is what a reel would use.
     """
+    import base64
     import tempfile
 
     from pipeline import write_caption_pngs
+
+    def _b64_plate(plates) -> str:
+        if not plates:
+            return ""
+        return base64.b64encode(Path(plates[0]["png"]).read_bytes()).decode()
     from styles import caption_spec, get_style
 
     spec = caption_spec()
@@ -250,6 +256,12 @@ async def caption_reference(style: str = "cinematic", height: int = 1920, width:
     scenes = [
         {"id": "shot_01", "subtitle": "\u0633\u0637\u0631 \u0648\u0627\u062d\u062f \u0628\u064a\u062a\u0642\u0631\u0627 \u0645\u0646 \u0645\u0633\u0627\u0641\u0629", "duration": 1.0}
     ]
+    if text.strip():
+        scenes = [
+            {"id": "shot_%02d" % (i + 1), "subtitle": part.strip(), "duration": 1.0}
+            for i, part in enumerate(text.split("|"))
+            if part.strip()
+        ]
     out = Path(tempfile.mkdtemp(prefix="caption-reference-"))
     boxes, _plates, face = await asyncio.to_thread(
         write_caption_pngs, scenes, out, width, height, get_style(style), out, 30
@@ -266,6 +278,7 @@ async def caption_reference(style: str = "cinematic", height: int = 1920, width:
         "size": boxes[0].get("reel_size"),
         "median_ink": boxes[0].get("median_ink"),
         "ink_bottom_ratio": round(boxes[0]["bottom"] / float(height), 4),
+        "plate_png_b64": _b64_plate(_plates),
     }
 
 
