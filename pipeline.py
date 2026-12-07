@@ -537,7 +537,11 @@ def write_caption_pngs(
         line_h = int(round((ascent + descent) * 1.02))
         block_h = line_h * max(1, len(wrapped))
         stroke = int(round(outline))
-        pad = int(round(size * 0.30)) + stroke + int(round(shadow))
+        # A margin is measured from the stroke, not chosen: the outline is drawn
+        # outside the glyph outline, so anything closer than the stroke plus a
+        # real breathing space clips the first and last letters of the line.
+        margin = stroke * 2 + max(6, int(round(size * 0.06)))
+        pad = margin
 
         top_band = cap.second_band_ratio > 0
         top, bottom = (y, y + block_h) if top_band else (y - block_h, y)
@@ -555,8 +559,31 @@ def write_caption_pngs(
         }
         boxes.append(box)
 
-        plate_w = avail + 2 * pad
+        # The plate is sized from what will actually be drawn, stroke included,
+        # not from the safe width: a plate that only hopes the text fits is how a
+        # line loses its first and last letters to the overlay edge.
+        def _ink_width(line: str) -> int:
+            try:
+                box = probe_draw.textbbox(
+                    (0, 0),
+                    line,
+                    font=font,
+                    anchor="ls",
+                    direction="rtl" if rtl else "ltr",
+                    language="ar" if rtl else "en",
+                    stroke_width=stroke,
+                )
+                return int(round(box[2] - box[0]))
+            except Exception:
+                return int(round(shaped_len(line, font, rtl))) + 2 * stroke
+
+        widest = max(_ink_width(line) for line in wrapped)
+        plate_w = widest + 2 * pad
         plate_h = block_h + 2 * pad
+        if plate_w > width:
+            raise RuntimeError(
+                f"caption {sc.get('id')} needs {plate_w}px for the line plus its stroke, wider than the frame"
+            )
         plate = Image.new("RGBA", (plate_w, plate_h), (0, 0, 0, 0))
         draw = ImageDraw.Draw(plate)
         fill = _rgba(cap.colour)
@@ -574,12 +601,23 @@ def write_caption_pngs(
                 direction="rtl" if rtl else "ltr",
                 language="ar" if rtl else "en",
             )
+        ink = plate.getchannel("A").getbbox()
+        if ink and (
+            ink[0] < stroke
+            or ink[1] < stroke
+            or ink[2] > plate_w - stroke
+            or ink[3] > plate_h - stroke
+        ):
+            raise RuntimeError(
+                f"caption {sc.get('id')} reaches the plate edge {ink} in {plate_w}x{plate_h}: "
+                "the stroke would be clipped"
+            )
         png_path = out_dir / f"cap_{sc.get('id')}_{index}.png"
         plate.save(png_path)
         plates.append(
             {
                 "png": png_path,
-                "left": side - pad,
+                "left": max(0, int(round(width / 2 - plate_w / 2))),
                 "top": top - pad,
                 "start": start,
                 "end": start + dur,
