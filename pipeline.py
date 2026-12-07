@@ -766,7 +766,9 @@ async def render_timeline_project(
         await run_cmd(
             [
                 "ffmpeg", "-y", "-i", str(video_track),
-                "-filter_complex", style_graph(style.id),
+                "-filter_complex", style_graph(
+                    style.id, seconds=float(total_dur), width=width, height=height
+                ),
                 "-map", "[v]", "-an",
                 "-c:v", "libx264", "-crf", "18", "-preset", "veryfast",
                 "-pix_fmt", "yuv420p", "-threads", "2",
