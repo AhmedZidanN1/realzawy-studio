@@ -96,49 +96,50 @@ def _posterise(levels: int) -> str:
     return "format=yuv420p,lutyuv=y='round(val/" + str(step) + ")*" + str(step) + "',format=gbrp"
 
 
-def export_graph(style_id: str) -> str:
-    """The whole look as one filter-graph string, portable to any ffmpeg build."""
+# One shared grade: the thing that makes different sources sit together without
+# announcing itself. Matched black and white points, warm highlights, cool
+# shadows, slight desaturation, fine grain. Every named style carries it.
+GRADE = (
+    "curves=all='0/0.02 0.5/0.5 1/0.98',"
+    "colorbalance=rs=-0.04:gs=0.0:bs=0.05:rh=0.05:gh=0.01:bh=-0.04,"
+    "eq=saturation=0.92:contrast=1.04,"
+    "noise=alls=3:allf=t+u"
+)
+
+
+def export_graph(style_id: str, drawn: bool = False) -> str:
+    """The look as one filter-graph string, portable to any ffmpeg build.
+
+    By default a style is a grade: subtle, cinematic, and safe on any footage.
+    `drawn=True` adds the palette-ramp and outline treatment, which is an option
+    for illustration sources, not the studio's default identity."""
     style = get_style(style_id) or get_style("cinematic")
-    finish = _FINISH.get(style.id, _FINISH["cinematic"])
-    if style.id in _GRADE_ONLY:
-        return f"[0:v]curves=preset=medium_contrast,{finish}[v]"
+    if not drawn:
+        return f"[0:v]{GRADE},format=yuv420p[v]"
     strength = _RAMP_STRENGTH.get(style.id, 0.6)
     curves = ramp_curves(tuple(style.palette))
-    drawn = _DRAWN.get(style.id)
-    # Every blend happens in planar RGB: a grey stream blended into YUV gets zero
-    # chroma, which turns the whole frame green.
-    ramp = f"format=gbrp,{curves},format=yuv420p"
-    if drawn:
-        levels, ink = drawn
-        ramp = f"format=gbrp,{curves},{_posterise(levels)}"
-    if not drawn:
-        return (
-            f"[0:v]format=gbrp,split=2[base][g];"
-            f"[g]{ramp}[ramp];"
-            f"[base][ramp]blend=all_mode=normal:all_opacity={strength:.2f},"
-            f"{finish},format=yuv420p[v]"
-        )
-    levels, ink = drawn
+    levels, ink = _DRAWN.get(style.id, (32, 0.45))
+    ramp = f"format=gbrp,{curves},{_posterise(levels)}"
     return (
         f"[0:v]format=gbrp,split=3[base][g][e];"
         f"[g]{ramp}[ramp];"
         f"[e]format=gray,edgedetect=low=0.08:high=0.28,negate,format=gbrp[lines];"
         f"[base][ramp]blend=all_mode=normal:all_opacity={strength:.2f}[flat];"
         f"[flat][lines]blend=all_mode=multiply:all_opacity={ink:.2f},"
-        f"{finish},format=yuv420p[v]"
+        f"{GRADE},format=yuv420p[v]"
     )
 
 
 def export_bundle() -> dict:
-    """Every named style as its own portable string."""
+    """Every named style as its own portable string, grade only."""
     return {s.id: export_graph(s.id) for s in STYLES}
 
 
-def render(src: str, dst: str, style_id: str) -> str:
+def render(src: str, dst: str, style_id: str, drawn: bool = False) -> str:
     """Apply a style to a clip, frame by frame."""
     import subprocess
 
-    graph = export_graph(style_id)
+    graph = export_graph(style_id, drawn=drawn)
     subprocess.run(
         [
             "ffmpeg", "-y", "-loglevel", "error",
