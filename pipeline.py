@@ -470,7 +470,7 @@ def _frame_contrast(frame_png, box: dict, plate_png: str, inset_x: int = 0, inse
     _rows = np.where(_ink.any(axis=1))[0]
     _cols = np.where(_ink.any(axis=0))[0]
     if not len(_rows) or not len(_cols):
-        return {"ratio": 0.0, "glyph": 0.0, "bg": 0.0, "ring": None, "core_px": 0}
+        return {"ratio": 0.0, "glyph": 0.0, "bg": 0.0, "bg_block": 0.0, "cells": [], "ring": None, "core_px": 0}
     glyph = _ink[_rows.min():_rows.max() + 1, _cols.min():_cols.max() + 1]
     # The plate image is cropped to the SAME ink box the mask was cut from. It
     # used to be taken from the plate's own top-left corner, so the mask and the
@@ -494,7 +494,7 @@ def _frame_contrast(frame_png, box: dict, plate_png: str, inset_x: int = 0, inse
             patch = patch[inset_y:h - inset_y, inset_x:w - inset_x]
             plate_rgb = plate_rgb[inset_y:h - inset_y, inset_x:w - inset_x]
     if not glyph.any() or glyph.all():
-        return {"ratio": 0.0, "glyph": 0.0, "bg": 0.0, "ring": None, "core_px": int(glyph.size)}
+        return {"ratio": 0.0, "glyph": 0.0, "bg": 0.0, "bg_block": 0.0, "cells": [], "ring": None, "core_px": int(glyph.size)}
 
     def _lum(rgb):
         c = rgb / 255.0
@@ -509,7 +509,30 @@ def _frame_contrast(frame_png, box: dict, plate_png: str, inset_x: int = 0, inse
     # supplies only what sits behind it.
     L = _lum(patch)
     gl = float(np.median(_lum(plate_rgb)[glyph]))
-    bg = float(np.median(L[~glyph]))
+    # The block's median is not the background the type has to survive. A word
+    # that straddles a sunlit patch can sit half on light ten times the median,
+    # pass on the dark half, and read as nothing on the other half. So the
+    # background is measured under the ink in cells, and the floor judges the
+    # worst cell: three columns by two rows over the ink box, grown vertically by
+    # a third of the ink height each way so the ground just above and just below
+    # the type is in the sample. The block median is still reported beside it.
+    _ih, _iw = L.shape
+    _pad = int(round(_ih * 0.35))
+    _y0 = max(0, top - _pad)
+    _y1 = min(frame.shape[0], top + _ih + _pad)
+    _band = _lum(frame[_y0:_y1, left:left + _iw])
+    _cells = []
+    for _ci in range(3):
+        _x0 = int(round(_iw * _ci / 3.0))
+        _x1 = int(round(_iw * (_ci + 1) / 3.0))
+        for _ri in range(2):
+            _b0 = int(round(_band.shape[0] * _ri / 2.0))
+            _b1 = int(round(_band.shape[0] * (_ri + 1) / 2.0))
+            _cell = _band[_b0:_b1, _x0:_x1]
+            if _cell.size:
+                _cells.append(round(float(np.median(_cell)), 4))
+    bg_block = float(np.median(L[~glyph]))
+    bg = max(_cells) if _cells else bg_block
     ratio = (max(gl, bg) + 0.05) / (min(gl, bg) + 0.05)
     # The frame just outside the block, same columns. A scrim that landed makes
     # the block materially darker than its own ring; a scrim that did not land
@@ -521,6 +544,7 @@ def _frame_contrast(frame_png, box: dict, plate_png: str, inset_x: int = 0, inse
             _ring_vals.append(_lum(frame[_r0:_r1, left:left + w]).ravel())
     ring = float(np.median(np.concatenate(_ring_vals))) if _ring_vals else None
     return {"ratio": round(ratio, 2), "glyph": round(gl, 3), "bg": round(bg, 3),
+            "bg_block": round(bg_block, 3), "cells": _cells,
             "ring": None if ring is None else round(ring, 3), "core_px": int(glyph.size)}
 
 
@@ -1716,6 +1740,10 @@ async def render_timeline_project(
                 "plate_at": [_plate_left, _plate_top],
                 # what the block actually reads once the rung is on it
                 "scrim_bg": round(float(_after.get("bg", 0.0)), 3),
+                # the block's own median and the six cells under the ink, so the
+                # number the floor judged travels with the ones it did not
+                "block_bg": round(float(_after.get("bg_block", 0.0)), 3),
+                "cells": _after.get("cells"),
                 "scrim_ring": _after.get("ring"),
             }
             if gate_worst is None or _row["contrast_after"] < gate_worst["contrast_after"]:
