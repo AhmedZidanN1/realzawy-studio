@@ -470,15 +470,23 @@ def _frame_contrast(frame_png, box: dict, plate_png: str, inset_x: int = 0, inse
     _rows = np.where(_ink.any(axis=1))[0]
     _cols = np.where(_ink.any(axis=0))[0]
     if not len(_rows) or not len(_cols):
-        return {"ratio": 0.0, "glyph": 0.0, "bg": 0.0, "core_px": 0}
+        return {"ratio": 0.0, "glyph": 0.0, "bg": 0.0, "ring": None, "core_px": 0}
     glyph = _ink[_rows.min():_rows.max() + 1, _cols.min():_cols.max() + 1]
+    # The plate image is cropped to the SAME ink box the mask was cut from. It
+    # used to be taken from the plate's own top-left corner, so the mask and the
+    # pixels under it were off by the plate's padding, and the black outline and
+    # the shadow landed in the glyph average. That is why the gate read 0.12 for
+    # a white fill of 0.90 and called a reel that measures 8.75:1 a 1.79:1
+    # failure. Mask and image share one crop, always.
+    _pimg = np.asarray(Image.open(plate_png).convert("RGB")).astype(float)
+    plate_rgb = _pimg[_rows.min():_rows.max() + 1, _cols.min():_cols.max() + 1]
     top, left = int(box["top"]), int(box["left"])
     h, w = glyph.shape
-    h = min(h, frame.shape[0] - top)
-    w = min(w, frame.shape[1] - left)
+    h = min(h, frame.shape[0] - top, plate_rgb.shape[0])
+    w = min(w, frame.shape[1] - left, plate_rgb.shape[1])
     glyph = glyph[:h, :w]
     patch = frame[top:top + h, left:left + w]
-    plate_rgb = np.asarray(Image.open(plate_png).convert("RGB")).astype(float)[:h, :w]
+    plate_rgb = plate_rgb[:h, :w]
     # the core: what is left after the margin and the feather are taken off
     if inset_y or inset_x:
         if h > 2 * inset_y + 4 and w > 2 * inset_x + 4:
@@ -486,7 +494,7 @@ def _frame_contrast(frame_png, box: dict, plate_png: str, inset_x: int = 0, inse
             patch = patch[inset_y:h - inset_y, inset_x:w - inset_x]
             plate_rgb = plate_rgb[inset_y:h - inset_y, inset_x:w - inset_x]
     if not glyph.any() or glyph.all():
-        return {"ratio": 0.0, "glyph": 0.0, "bg": 0.0, "core_px": int(glyph.size)}
+        return {"ratio": 0.0, "glyph": 0.0, "bg": 0.0, "ring": None, "core_px": int(glyph.size)}
 
     def _lum(rgb):
         c = rgb / 255.0
@@ -500,10 +508,20 @@ def _frame_contrast(frame_png, box: dict, plate_png: str, inset_x: int = 0, inse
     # before and after the scrim. The plate's own fill is the type; the frame
     # supplies only what sits behind it.
     L = _lum(patch)
-    gl = float(_lum(plate_rgb)[glyph].mean())
+    gl = float(np.median(_lum(plate_rgb)[glyph]))
     bg = float(np.median(L[~glyph]))
     ratio = (max(gl, bg) + 0.05) / (min(gl, bg) + 0.05)
-    return {"ratio": round(ratio, 2), "glyph": round(gl, 3), "bg": round(bg, 3), "core_px": int(glyph.size)}
+    # The frame just outside the block, same columns. A scrim that landed makes
+    # the block materially darker than its own ring; a scrim that did not land
+    # leaves the two the same, and that is a geometry failure rather than a
+    # contrast number. Measured here, on the same frame, so the two always agree.
+    _ring_vals = []
+    for _r0, _r1 in ((top - 26, top - 6), (top + h + 6, top + h + 26)):
+        if _r0 >= 0 and _r1 <= frame.shape[0]:
+            _ring_vals.append(_lum(frame[_r0:_r1, left:left + w]).ravel())
+    ring = float(np.median(np.concatenate(_ring_vals))) if _ring_vals else None
+    return {"ratio": round(ratio, 2), "glyph": round(gl, 3), "bg": round(bg, 3),
+            "ring": None if ring is None else round(ring, 3), "core_px": int(glyph.size)}
 
 
 def _frame_ink(frame_png, box: dict, plate_png: str) -> int:
@@ -1595,6 +1613,10 @@ async def render_timeline_project(
     # block pulled in by the scrim margin and feather. Never a padded line box.
     _CORE_INSET_X = 21
     _CORE_INSET_Y = 15
+    # Where the reference's own scrim puts the frame between its glyphs: measured
+    # 0.018 to 0.046 of the frame's luminance. It decides which rung the ladder
+    # takes, not whether the reel passes; the floor does that.
+    _REF_SCRIM_CEILING = 0.046
     _GATE_DEFINITION = (
         "ink: core glyph height, plate alpha > 200, shadow and padding excluded; "
         "contrast: core glyph ink vs the median luminance of the non-glyph pixels in the "
@@ -1602,6 +1624,10 @@ async def render_timeline_project(
     )
     scrims: dict[float, dict] = {}
     gate_worst = None
+    # A scrim that did not land is not a contrast problem, and reporting a ratio
+    # for it is how two rounds of numbers got graded off the block. It gets its
+    # own reason and it fails the reel.
+    gate_geometry = None
     try:
         import numpy as _np  # noqa: F401
 
@@ -1646,11 +1672,28 @@ async def render_timeline_project(
                     )
                     _after = _frame_contrast(str(_composite), _box, _plate_png, _CORE_INSET_X, _CORE_INSET_Y)
                     _alpha = _a
+                    if _after.get("ring") and _after["bg"] > 0.55 * _after["ring"]:
+                        # The block is no darker than the frame around it, so the
+                        # scrim is not over the type. One second, and it is the
+                        # check that would have caught every wrong number so far.
+                        gate_geometry = (
+                            "ink box not over the scrim: %s at %.2fs, the block reads "
+                            "%.3f and its ring reads %.3f"
+                            % (_box.get("shot"), _mid, _after["bg"], _after["ring"])
+                        )
+                        break
                     # Stop at the first rung that clears the floor. The old
                     # 12:1 aim is gone: on a 0.9-luminance background no scrim
                     # that is still a scrim reaches it, so it was a target
                     # nothing could hit and it does not belong in the spec.
-                    if _after["ratio"] >= 4.5 or _a >= 0.85:
+                    # The rung is chosen so the block lands where the reference
+                    # puts its blocks. Stopping at the first rung that merely
+                    # clears 4.5 takes 0.60 on a bright sky, which reads 4.6:1,
+                    # against the reference's 10.4 to 14.8, and is visibly lighter
+                    # than the look that was approved on the frames. The floor is
+                    # still the pass/fail rule; this only picks the rung, and it
+                    # never goes past the top rung that is still a scrim.
+                    if (_after["ratio"] >= 4.5 and _after["bg"] <= _REF_SCRIM_CEILING) or _a >= 0.70:
                         break
                 scrims[round(float(_box["start"]), 3)] = _scrim
             _row = {
@@ -1666,6 +1709,9 @@ async def render_timeline_project(
                 "box": [int(_box.get("top", 0)), int(_box.get("left", 0)),
                         int(_box.get("right", 0)), int(_box.get("bottom", 0))],
                 "plate_at": [_plate_left, _plate_top],
+                # what the block actually reads once the rung is on it
+                "scrim_bg": round(float(_after.get("bg", 0.0)), 3),
+                "scrim_ring": _after.get("ring"),
             }
             if gate_worst is None or _row["contrast_after"] < gate_worst["contrast_after"]:
                 gate_worst = _row
@@ -1690,8 +1736,13 @@ async def render_timeline_project(
             "floor": 4.5,
             # aim dropped: 12:1 is unreachable on a 0.9-luminance background with any scrim that is not a plate, so the floor is the requirement
             "worst": gate_worst,
-            "ok": bool(gate_worst and gate_worst["contrast_after"] >= 4.5),
+            "ok": bool(gate_worst and gate_worst["contrast_after"] >= 4.5 and not gate_geometry),
         }
+        if gate_geometry:
+            timeline["caption_gate"]["reason"] = "ink box not over the scrim"
+            timeline["caption_gate"]["detail"] = gate_geometry
+            await log_fn("caption_gate_blocked", "Caption gate: %s" % gate_geometry,
+                         {"reason": "ink box not over the scrim"})
         timeline["caption_gate_ok"] = timeline["caption_gate"]["ok"]
     except Exception as exc:
         # The gate fails closed on the artifact, not on the render: the reel is
