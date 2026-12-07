@@ -107,6 +107,46 @@ def _hand_out_durable(timeline: dict) -> dict:
     return timeline
 
 
+def _restore_durable_link(timeline: dict) -> bool:
+    """A durable record is the delivery; the handed-out link must survive a restart.
+
+    The link lives in two places on purpose: the durable record and the
+    output_url the studio hands out. If a restart, a re-render or an older
+    writer leaves one of them behind, the record is still the truth and the
+    handed-out link is rebuilt from it rather than silently going missing.
+    Returns True when it had to repair.
+    """
+    if not isinstance(timeline, dict):
+        return False
+    durable = timeline.get("durable") or {}
+    url = durable.get("url")
+    if not url:
+        return False
+    if timeline.get("output_url") != url:
+        timeline["output_url"] = url
+        timeline.pop("output_pending_durable", None)
+        return True
+    return False
+
+
+async def _repair_timeline(project_id: str, timeline_json: str) -> dict:
+    """Hand out the timeline with the durable link present, repairing it if needed."""
+    timeline = json.loads(timeline_json) if timeline_json else {}
+    if _restore_durable_link(timeline):
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute(
+                "UPDATE projects SET timeline_json = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(timeline), time.time(), project_id),
+            )
+            await db.commit()
+        await append_log(
+            project_id, "durable_link_restored",
+            "the handed-out link was rebuilt from the durable record",
+            {"url": timeline.get("output_url", "")},
+        )
+    return timeline
+
+
 class UpdateTimelineRequest(BaseModel):
     timeline: dict
 
@@ -569,7 +609,7 @@ async def get_project(project_id: str):
         "status": row[2],
         "created_at": row[3],
         "updated_at": row[4],
-        "timeline": _hand_out_durable(json.loads(row[5]) if row[5] else {}),
+        "timeline": _hand_out_durable(await _repair_timeline(project_id, row[5])),
         "error": row[6],
         "logs": logs,
     }
@@ -607,6 +647,21 @@ async def record_durable(project_id: str, req: DurableRecordRequest):
             (json.dumps(timeline), time.time(), project_id),
         )
         await db.commit()
+    # The record is only a delivery if the studio can hand it back afterwards.
+    # Read the row again exactly as GET /api/projects/{id} would and assert it.
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT timeline_json FROM projects WHERE id = ?", (project_id,)
+        ) as cur:
+            check = await cur.fetchone()
+    handed = _hand_out_durable(json.loads(check[0]) if check and check[0] else {})
+    if handed.get("output_url") != req.url:
+        await append_log(
+            project_id, "durable_readback_failed",
+            "the project read-back did not return the durable link",
+            {"expected": req.url, "got": handed.get("output_url")},
+        )
+        raise HTTPException(500, "durable record did not survive the read-back")
     return {"id": project_id, "durable": durable, "output_url": req.url}
 
 
