@@ -774,9 +774,14 @@ def person_blob(path) -> dict:
 
 
 def face_count(path):
-    """Faces found by OpenCV's cascades, or None when OpenCV is not installed."""
+    """Faces found by OpenCV's cascades, or None when OpenCV is not installed.
+
+    Model-drawn faces are the normal case here and the coarse pass misses them,
+    so the scale step is fine, and the profile cascade also runs on a mirrored
+    copy: a turned head is a frontal face once it is flipped."""
     try:
         import cv2
+        import numpy as np
     except Exception:
         return None
     try:
@@ -785,16 +790,28 @@ def face_count(path):
             return None
         gray = cv2.equalizeHist(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
         h, w = gray.shape[:2]
-        side = max(24, int(min(w, h) * 0.10))
-        total = 0
-        for name in ("haarcascade_frontalface_default.xml", "haarcascade_profileface.xml"):
-            cas = cv2.CascadeClassifier(cv2.data.haarcascades + name)
-            if cas.empty():
-                continue
-            total += len(cas.detectMultiScale(
-                gray, scaleFactor=1.1, minNeighbors=5, minSize=(side, side)
+        side = max(20, int(min(w, h) * 0.10))
+        frontal = cv2.CascadeClassifier(
+            cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+        )
+        profile = cv2.CascadeClassifier(
+            cv2.data.haarcascades + "haarcascade_profileface.xml"
+        )
+        boxes = []
+        if not frontal.empty():
+            boxes += list(frontal.detectMultiScale(
+                gray, scaleFactor=1.05, minNeighbors=5, minSize=(side, side)
             ))
-        return int(total)
+        if not profile.empty():
+            boxes += list(profile.detectMultiScale(
+                gray, scaleFactor=1.05, minNeighbors=5, minSize=(side, side)
+            ))
+            flipped = np.ascontiguousarray(gray[:, ::-1])
+            for x, y, bw, bh in profile.detectMultiScale(
+                flipped, scaleFactor=1.05, minNeighbors=5, minSize=(side, side)
+            ):
+                boxes.append((int(w - x - bw), int(y), int(bw), int(bh)))
+        return int(len(boxes))
     except Exception:
         return None
 
