@@ -1,0 +1,213 @@
+{
+  "lanes_version": 1,
+  "source": "brand-kit, lane brand.json files (the third zip, authoritative)",
+  "rule": "A lane carries a face, a colour, a handle, a palette and a motion signature. It never carries a caption size, a bottom line or a bed: those come from caption_spec.json for every lane.",
+  "caption_spec": "caption_spec.json",
+  "lanes": [
+    {
+      "id": "laqta",
+      "name_ar": "لقطة",
+      "name_latin": "LAQTA",
+      "handle": "@laqta.now",
+      "ground": "#0A0A0A",
+      "accent": "#D9A93C",
+      "palette": [
+        {
+          "hex": "#0A0A0A",
+          "name": "VOID"
+        },
+        {
+          "hex": "#F2F2F0",
+          "name": "LIGHT"
+        },
+        {
+          "hex": "#D9A93C",
+          "name": "GOLD"
+        },
+        {
+          "hex": "#8C8C8A",
+          "name": "DUST"
+        }
+      ],
+      "caption": {
+        "face": "IBM Plex Sans Arabic",
+        "weight": 600,
+        "font_file": "IBMPlexSansArabic.ttf",
+        "colour_hex": "#F2F2F0",
+        "colour_role": "LIGHT"
+      },
+      "motion": {
+        "enter": "rule draws left-to-right 8f, word masks up 10f",
+        "exit": "fade + 4px rise 6f",
+        "transition": "gold rule sweep + 2f dip to black",
+        "cut": "hard cut on the beat, 1f 8% gold flash",
+        "ease": "cubic-bezier(.2,.8,.2,1)"
+      },
+      "base_style": "cinematic"
+    },
+    {
+      "id": "sakina",
+      "name_ar": "سكينة",
+      "name_latin": "SAKINA",
+      "handle": "@sakina.qr",
+      "ground": "#F6F1E6",
+      "accent": "#2F5D50",
+      "palette": [
+        {
+          "hex": "#F6F1E6",
+          "name": "PAPER"
+        },
+        {
+          "hex": "#14201C",
+          "name": "INK"
+        },
+        {
+          "hex": "#2F5D50",
+          "name": "TEAL"
+        },
+        {
+          "hex": "#B08D57",
+          "name": "GOLD"
+        }
+      ],
+      "caption": {
+        "face": "Almarai",
+        "weight": 700,
+        "font_file": "Almarai-Bold.ttf",
+        "colour_hex": "#14201C",
+        "colour_role": "INK"
+      },
+      "motion": {
+        "enter": "fade + 6px rise over 14f, no overshoot",
+        "exit": "fade only 10f, no movement",
+        "transition": "cross-dissolve 10f with 2px teal rule",
+        "cut": "dissolve only; hard cut on a breath",
+        "ease": "cubic-bezier(.16,1,.3,1)"
+      },
+      "base_style": "documentary"
+    },
+    {
+      "id": "scroll",
+      "name_ar": "سكرول",
+      "name_latin": "SCROLL",
+      "handle": "@skroll.eg",
+      "ground": "#0A0A0B",
+      "accent": "#FF2D7A",
+      "palette": [
+        {
+          "hex": "#0A0A0B",
+          "name": "VOID"
+        },
+        {
+          "hex": "#FFFFFF",
+          "name": "WHITE"
+        },
+        {
+          "hex": "#FF2D7A",
+          "name": "MAGENTA"
+        },
+        {
+          "hex": "#FFE500",
+          "name": "ACID"
+        }
+      ],
+      "caption": {
+        "face": "Readex Pro",
+        "weight": 500,
+        "font_file": "ReadexPro.ttf",
+        "colour_hex": "#FFFFFF",
+        "colour_role": "WHITE"
+      },
+      "motion": {
+        "enter": "40px rise with 3f overshoot settle",
+        "exit": "push up out of frame 5f",
+        "transition": "vertical swipe push 8f",
+        "cut": "whip pan 2f + 1f 12% white flash",
+        "ease": "cubic-bezier(.34,1.4,.5,1)"
+      },
+      "base_style": "kinetic-type"
+    },
+    {
+      "id": "shawt",
+      "name_ar": "الشوط التاني",
+      "name_latin": "EL SHAWT EL TANY",
+      "handle": "@shawttany",
+      "ground": "#0B0F0C",
+      "accent": "#C8F53C",
+      "palette": [
+        {
+          "hex": "#0B0F0C",
+          "name": "PITCH"
+        },
+        {
+          "hex": "#F3F6F0",
+          "name": "CHALK"
+        },
+        {
+          "hex": "#C8F53C",
+          "name": "LIME"
+        },
+        {
+          "hex": "#FF4A2E",
+          "name": "RED"
+        }
+      ],
+      "caption": {
+        "face": "IBM Plex Sans Arabic",
+        "weight": 600,
+        "font_file": "IBMPlexSansArabic.ttf",
+        "colour_hex": "#F3F6F0",
+        "colour_role": "CHALK"
+      },
+      "motion": {
+        "enter": "lime bar wipes 6f, type rides it; numbers roll 8f",
+        "exit": "wipe out same direction 4f",
+        "transition": "pitch line travels up 8f",
+        "cut": "hard cut + 2f full lime frame",
+        "ease": "cubic-bezier(.3,.7,.2,1)"
+      },
+      "base_style": "kinetic-type"
+    },
+    {
+      "id": "warsha",
+      "name_ar": "ورشة",
+      "name_latin": "WARSHA",
+      "handle": "@warsha.eg",
+      "ground": "#EDE7DC",
+      "accent": "#C8452B",
+      "palette": [
+        {
+          "hex": "#EDE7DC",
+          "name": "BONE"
+        },
+        {
+          "hex": "#16181C",
+          "name": "GRAPHITE"
+        },
+        {
+          "hex": "#C8452B",
+          "name": "VERMILION"
+        },
+        {
+          "hex": "#0E0F11",
+          "name": "NIGHT"
+        }
+      ],
+      "caption": {
+        "face": "Alexandria",
+        "weight": 500,
+        "font_file": "Alexandria.ttf",
+        "colour_hex": "#16181C",
+        "colour_role": "GRAPHITE"
+      },
+      "motion": {
+        "enter": "12-col grid step, 20px baseline, 12f",
+        "exit": "out on the same axis 8f",
+        "transition": "1f hard cut with 40ms vermilion sliver",
+        "cut": "lands on the grid line",
+        "ease": "cubic-bezier(.4,0,.2,1)"
+      },
+      "base_style": "kinetic-type"
+    }
+  ]
+}
