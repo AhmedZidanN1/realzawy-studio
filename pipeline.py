@@ -1672,7 +1672,12 @@ async def render_timeline_project(
                     )
                     _after = _frame_contrast(str(_composite), _box, _plate_png, _CORE_INSET_X, _CORE_INSET_Y)
                     _alpha = _a
-                    if _after.get("ring") and _after["bg"] > 0.55 * _after["ring"]:
+                    # The threshold is a landed-scrim test, not a contrast test:
+                    # a scrim at the lightest rung already takes the block to
+                    # about 0.67 of its ring, so 0.55 fired on a scrim that had
+                    # landed perfectly and cut the ladder at its first rung. A
+                    # scrim that missed leaves the block at its ring, about 1.0.
+                    if _after.get("ring") and _after["bg"] > 0.90 * _after["ring"]:
                         # The block is no darker than the frame around it, so the
                         # scrim is not over the type. One second, and it is the
                         # check that would have caught every wrong number so far.
