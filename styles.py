@@ -32,12 +32,12 @@ class Caption:
 
 # The caption band, measured once from the reference frame (1080x1920) rather
 # than chosen per style: the glyph bottom sits at 0.805 of the frame height, the
-# type is 0.0255 of the height (49px at 1920), one line is shown whole, there is
-# no stroke, and a black shadow at 50% sits behind the type with a 12px blur and
+# type's ink is 0.0284 of the height (54.5px at 1920, his own median), one line whole, no
+# stroke, and a black shadow at 50% sits behind the type with a 12px blur and
 # a +3px offset. Fades are 9 frames in and 8 out. The pixel values scale with the
 # frame height, so 1080x1920 and any other size land on the same band.
 CAPTION_SPEC = {
-    "size_ratio": 0.0255,
+    "ink_height_ratio": 0.0284,
     "ink_bottom_ratio": 0.805,
     "shadow_blur_px": 12.0,
     "shadow_offset_px": 3.0,
