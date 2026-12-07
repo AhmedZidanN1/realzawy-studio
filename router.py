@@ -79,12 +79,12 @@ class FreeTierRouter:
             ),
             ProviderEndpoint(
                 "hf-flux-schnell", "image", "free", 1,
-                "https://router.huggingface.co/v1/images/generations",
+                "https://router.huggingface.co/hf-inference/v1/images/generations",
                 "HF_TOKEN", "black-forest-labs/FLUX.1-schnell"
             ),
             ProviderEndpoint(
                 "hf-sdxl-base", "image", "free", 2,
-                "https://router.huggingface.co/v1/images/generations",
+                "https://router.huggingface.co/hf-inference/v1/images/generations",
                 "HF_TOKEN", "stabilityai/stable-diffusion-xl-base-1.0"
             ),
             ProviderEndpoint(
