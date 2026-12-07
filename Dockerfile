@@ -36,6 +36,26 @@ for name, url in files.items():
     print("font", name, os.path.getsize(dest))
 PYEOF
 RUN fc-cache -f >/dev/null 2>&1 || true
+# A caption that loses a glyph fails here, at build time, instead of shipping a
+# reel with empty boxes in it that nobody notices until it is published.
+RUN python3 - <<'PYEOF'
+import sys
+from pathlib import Path
+from PIL import features
+if not features.check("raqm"):
+    sys.exit("Pillow has no raqm: Arabic would be drawn unshaped")
+from fontTools.ttLib import TTFont
+sample = "غروب على كورنيش النيل في القاهرة"
+bad = []
+for f in sorted(Path("/usr/share/fonts/truetype/studio").glob("*.ttf")):
+    cmap = TTFont(str(f), fontNumber=0, lazy=True).getBestCmap() or {}
+    missing = [c for c in sample if not c.isspace() and ord(c) not in cmap]
+    print("font", f.name, "covers the sample:", not missing)
+    if missing:
+        bad.append((f.name, missing))
+if bad:
+    sys.exit("faces missing glyphs: %r" % bad)
+PYEOF
 RUN mkdir -p /data && chmod 777 /data
 ENV PORT=7860 DATA_DIR=/data UI_DIST=/app/ui/dist PYTHONUNBUFFERED=1
 EXPOSE 7860
