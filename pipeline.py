@@ -313,6 +313,51 @@ def write_ass(
     return boxes
 
 
+def caption_bed(boxes: list[dict], width: int, height: int, assets_dir, out_path: Path) -> Path | None:
+    """A caption needs something to sit on. Sample the band the type occupies and,
+    when it is bright or busy, lay a soft vertical fall-off behind it so white
+    type stays readable on a phone in daylight. Automatic, not per-piece."""
+    if not boxes:
+        return None
+    top = max(0, min(b["top"] for b in boxes) - int(height * 0.02))
+    bottom = min(height, max(b["bottom"] for b in boxes) + int(height * 0.02))
+    if bottom - top < 8:
+        return None
+    bright, busy = 0.35, 0.12
+    if assets_dir:
+        try:
+            from PIL import Image, ImageStat
+
+            frame = Path(assets_dir) / f"{boxes[0]['shot']}_keyframe.png"
+            if frame.exists():
+                im = Image.open(frame).convert("L")
+                w, h = im.size
+                strip = im.crop((0, top, w, bottom))
+                st = ImageStat.Stat(strip)
+                bright, busy = st.mean[0] / 255.0, st.stddev[0] / 255.0
+        except Exception:
+            pass
+    if bright < 0.45 and busy < 0.20:
+        return None
+    try:
+        from PIL import Image
+
+        band_h = bottom - top
+        bed = Image.new("RGBA", (width, band_h), (0, 0, 0, 0))
+        px = bed.load()
+        peak = 132 if bright > 0.62 else 96
+        for y in range(band_h):
+            t = y / max(1, band_h - 1)
+            # soft fall-off: nothing at the top edge, deepest under the type
+            a = int(peak * (t ** 1.6))
+            for x in range(width):
+                px[x, y] = (6, 6, 10, a)
+        bed.save(out_path, "PNG")
+        return out_path
+    except Exception:
+        return None
+
+
 def verify_caption_boxes(boxes: list[dict], width: int, height: int, cap) -> None:
     """Refuse to burn a caption that could collide with the frame or another
     caption: every block must sit inside the safe area, below the subject band,
@@ -771,6 +816,13 @@ async def render_timeline_project(
         f"Captions placed and cleared ({len(boxes)} blocks)",
         {"blocks": len(boxes)},
     )
+    bed_png = caption_bed(boxes, width, height, assets_dir, project_dir / "caption_bed.png")
+    if bed_png:
+        await log_fn(
+            "stage_captions",
+            "Caption bed laid behind the band: the frame under the type was too bright to read against",
+            {"blocks": len(boxes)},
+        )
     pre_fps = project_dir / "master_base.mp4"
     burn_subs = timeline.get("burn_subtitles", True)
     vf_final = []
@@ -810,7 +862,15 @@ async def render_timeline_project(
         )
 
     cmd_mux = ["ffmpeg", "-y", "-i", str(video_track), "-i", str(mixed_audio)]
-    if vf_final:
+    if bed_png:
+        bed_top = max(0, min(b["top"] for b in boxes) - int(height * 0.02))
+        cmd_mux.extend(["-i", str(bed_png)])
+        graph = f"[0:v][2:v]overlay=0:{bed_top}"
+        if vf_final:
+            graph += "," + ",".join(vf_final)
+        graph += "[v]"
+        cmd_mux.extend(["-filter_complex", graph, "-map", "[v]", "-map", "1:a"])
+    elif vf_final:
         cmd_mux.extend(["-vf", ",".join(vf_final)])
     cmd_mux.extend(
         [
