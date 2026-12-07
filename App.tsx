@@ -77,12 +77,23 @@ function App() {
     prompt: string,
     duration: number,
     aspect: string,
-    fps: number
+    fps: number,
+    style: string,
+    look: string,
+    lookImage: string
   ) => {
     const res = await apiFetch("/api/projects", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prompt, duration, aspect, fps }),
+      body: JSON.stringify({
+        prompt,
+        duration,
+        aspect,
+        fps,
+        style,
+        look,
+        look_image: lookImage,
+      }),
     });
     const data = await res.json();
     setActiveId(data.id);
