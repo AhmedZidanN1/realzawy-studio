@@ -28,14 +28,19 @@ def test_every_request_field_is_carried():
 
 
 def test_carrier_keeps_every_field():
+    # Every value here is deliberately not the field's default. Presence is not
+    # survival: a field that comes back as its default passes a key check and is
+    # wrong, which is how the proof flag would have failed had its default been
+    # true. A proof reel with proof true and shots 2, where the defaults are
+    # false and 3, is exactly the case this catches.
     config = {
-        "duration": 9,
-        "aspect": "9:16",
-        "fps": 30,
-        "style": "cinematic",
-        "look": "warm 35mm",
+        "duration": 7,
+        "aspect": "4:5",
+        "fps": 24,
+        "style": "sawa",
+        "look": "warm 35mm, soft grain",
         "look_image": "",
-        "shots": 4,
+        "shots": 5,
         "proof": True,
     }
     rebuilt = {"title": "x", "scenes": [{"id": "shot_01"}]}
