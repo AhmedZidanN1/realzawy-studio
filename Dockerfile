@@ -12,7 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY main.py router.py pipeline.py primitives.py styles.py stylefx.py stylevideo.py caption_spec.json lanes.json lanes.py ./
+COPY main.py router.py pipeline.py primitives.py styles.py stylefx.py stylevideo.py caption_spec.json lanes.json lanes.py test_timeline_fields.py ./
 COPY --from=ui /ui/dist ./ui/dist
 RUN mkdir -p /usr/share/fonts/truetype/studio && python3 - <<'PYEOF'
 import urllib.request, os
@@ -84,6 +84,18 @@ for w in want:
     path, family = pipeline._caption_face(sample, face["family"], face["bold"])
     assert path and Path(path).parent == studio, (w, path)
     print("lane", w, "face", family, "file", Path(path).name)
+PYEOF
+# Every field a project carries has to survive the render. A render rebuilds the
+# timeline out of the pictures, so a field set only at creation is gone by the
+# time anything reads the finished reel - which is how a proof would end up filed
+# in his Drive as his work. This fails the build if a request field is added
+# without being carried.
+RUN python3 - <<'PYEOF'
+import test_timeline_fields as t
+t.test_every_request_field_is_carried()
+t.test_carrier_keeps_every_field()
+t.test_carrier_does_not_invent_fields()
+print("project fields survive the render")
 PYEOF
 RUN mkdir -p /data && chmod 777 /data
 ENV PORT=7860 DATA_DIR=/data UI_DIST=/app/ui/dist PYTHONUNBUFFERED=1
