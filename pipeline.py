@@ -8,6 +8,9 @@ from router import FreeTierRouter
 from styles import Style, build_visual_prompt, get_style
 from primitives import (
     english_visual_prompt,
+    no_person_guard,
+    skin_fraction,
+    wants_person,
     generate_image_asset,
     generate_video_clip,
     generate_tts_audio,
@@ -474,7 +477,7 @@ async def render_timeline_project(
             if translated:
                 sc["visual_prompt"] = build_visual_prompt(
                     style, translated, str(sc.get("framing") or "")
-                )
+                ) + no_person_guard(translated)
                 await log_fn(
                     "stage_translate",
                     f"[{shot_id}] Shot description translated for the image model",
@@ -492,7 +495,7 @@ async def render_timeline_project(
         elif sc.get("subject_ar") or sc.get("framing"):
             sc["visual_prompt"] = build_visual_prompt(
                 style, vp, str(sc.get("framing") or "")
-            )
+            ) + no_person_guard(vp)
 
         if not skip_generation or not img_path.exists():
             await log_fn("stage_image", f"[{shot_id}] Generating keyframe", {"shot": shot_id})
@@ -504,6 +507,40 @@ async def render_timeline_project(
                 log_fn,
             )
             sc["image_provider"] = img_prov
+
+            # The script line decides who may be in the frame. A free model will
+            # drop a posed person into a river at sunset; when the line names no
+            # person, a face-dominant frame is the wrong picture, so it is
+            # regenerated once with a hard negative before it is accepted.
+            if not wants_person(sc.get("subject_ar") or sc.get("visual_prompt") or ""):
+                frac = skin_fraction(img_path)
+                if frac > 0.45:
+                    await log_fn(
+                        "stage_subject",
+                        f"[{shot_id}] Frame did not match the script line; regenerating without people",
+                        {"shot": shot_id, "skin": round(frac, 3)},
+                    )
+                    hard = sc["visual_prompt"] + ", empty scene, no people, no faces, no portrait, no figure"
+                    try:
+                        await router.execute_with_failover(
+                            "image",
+                            lambda ep, pr=hard, p=str(img_path): generate_image_asset(
+                                ep, pr, p, width, height
+                            ),
+                            log_fn,
+                        )
+                        after = skin_fraction(img_path)
+                        await log_fn(
+                            "stage_subject",
+                            f"[{shot_id}] Subject check after retry: {'clean' if after <= 0.45 else 'still reads as a person'}",
+                            {"shot": shot_id, "skin": round(after, 3)},
+                        )
+                    except Exception as exc:
+                        await log_fn(
+                            "stage_subject",
+                            f"[{shot_id}] Retry failed ({exc}); keeping the first frame",
+                            {"shot": shot_id},
+                        )
 
         if not skip_generation or not raw_clip_path.exists():
             await log_fn(
