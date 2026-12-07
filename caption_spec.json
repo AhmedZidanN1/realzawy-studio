@@ -1,7 +1,7 @@
 {
   "spec_version": 1,
   "read_by": "styles.py",
-  "read_by_sha256": "9bda8e9400e8b051a34f9232480aeb61bb356ffb21d7a527c127c3bab317d115",
+  "read_by_sha256": "e1df1f09035c0a7f3fc79a9fae6623985e11340abb715b0f83b0df464bae1d4d",
   "note": "The caption band for every reel. Both studios read this file; no style and no lane carries its own size, bottom line or bed. ink_height_ratio and ink_bottom_ratio are measured from reel DfUkYeDTvp4 and their provenance sits beside them in ink_provenance. Values are ratios of frame height except the fade frames (at 30fps), the shadow pixels (measured at 1920), lines (the most a band may stack) and line_gap_ratio (spacing between stacked lines, as a multiple of the type size). A line that does not fit splits at a clause and stacks upward from ink_bottom_ratio; it never shrinks. read_by_sha256 is the sha256 of the committed styles.py, byte for byte, including its final newline.",
   "ink_height_ratio": 0.0229,
   "ink_bottom_ratio": 0.805,
