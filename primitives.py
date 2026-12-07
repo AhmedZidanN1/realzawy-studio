@@ -664,3 +664,148 @@ def skin_fraction(path) -> float:
 
 def no_person_guard(subject_en: str) -> str:
     return "" if wants_person(subject_en) else ", empty scene, no people, no faces, no portrait"
+
+def drawn_scene(path, width, height, seed: int = 0) -> str:
+    """A frame that cannot contain a person: sky gradient, sun, water, skyline,
+    one felucca. Used when every generated candidate for a line that names no
+    person still comes back with a person in it, so the shot is drawn instead of
+    accepted."""
+    import random
+
+    from PIL import Image, ImageDraw, ImageFilter
+
+    rnd = random.Random(seed or 7)
+    W, H = int(width), int(height)
+    img = Image.new("RGB", (W, H), (12, 10, 18))
+    d = ImageDraw.Draw(img)
+    horizon = int(H * 0.62)
+    top, mid, bot = (26, 22, 48), (120, 62, 74), (232, 150, 92)
+    for y in range(horizon):
+        t = y / max(1, horizon - 1)
+        if t < 0.55:
+            k = t / 0.55
+            c = tuple(int(top[i] + (mid[i] - top[i]) * k) for i in range(3))
+        else:
+            k = (t - 0.55) / 0.45
+            c = tuple(int(mid[i] + (bot[i] - mid[i]) * k) for i in range(3))
+        d.line([(0, y), (W, y)], fill=c)
+    sr = max(8, int(W * 0.09))
+    sx, sy = int(W * 0.64), int(horizon - sr * 0.45)
+    for r in range(sr, 0, -2):
+        k = 1 - r / sr
+        d.ellipse([sx - r, sy - r, sx + r, sy + r],
+                  fill=(255, int(186 + 55 * k), int(112 + 70 * k)))
+    water = img.crop((0, horizon, W, H)).transpose(Image.FLIP_TOP_BOTTOM)
+    water = water.filter(ImageFilter.GaussianBlur(1.1)).resize((W, H - horizon))
+    img.paste(water, (0, horizon))
+    d = ImageDraw.Draw(img)
+    for i in range(26):
+        yy = horizon + int((H - horizon) * (i / 26) ** 1.25)
+        ww = int(sr * (0.45 + 1.7 * i / 26))
+        d.line([(sx - ww, yy), (sx + ww, yy)], fill=(246, 172, 116))
+    x = 0
+    while x < W:
+        bw = rnd.randint(max(6, int(W * 0.03)), max(10, int(W * 0.07)))
+        bh = rnd.randint(max(8, int(H * 0.03)), max(12, int(H * 0.10)))
+        d.rectangle([x, horizon - bh, x + bw, horizon], fill=(22, 16, 24))
+        x += bw + rnd.randint(2, 9)
+    sx2 = int(W * 0.20)
+    base = horizon + int((H - horizon) * 0.38)
+    d.polygon([(sx2, base), (sx2, base - int(H * 0.11)),
+               (sx2 + int(W * 0.07), base - int(H * 0.02))], fill=(236, 230, 216))
+    d.line([(sx2 - int(W * 0.04), base), (sx2 + int(W * 0.10), base)],
+           fill=(28, 20, 26), width=3)
+    img.save(path, "PNG")
+    return str(path)
+
+def person_blob(path) -> dict:
+    """Where the skin-toned pixels sit, not just how many there are. A warm sunset
+    covers the whole frame in skin-range tones, so a bare fraction is useless; a
+    person is a tall narrow cluster. Returns the largest cluster's share of the
+    frame plus its width and height as fractions of the frame."""
+    try:
+        from PIL import Image
+
+        im = Image.open(path).convert("YCbCr")
+        w, h = im.size
+        box = im.crop((0, 0, w, int(h * 0.88)))
+        box.thumbnail((96, 160))
+        bw, bh = box.size
+        px = list(box.getdata())
+        mask = [1 if (77 <= cb <= 133 and 133 <= cr <= 176 and y > 55) else 0
+                for y, cb, cr in px]
+        total = max(1, len(mask))
+        seen = bytearray(total)
+        best = (0, 0, 0, 0)
+        for start in range(total):
+            if not mask[start] or seen[start]:
+                continue
+            stack = [start]
+            seen[start] = 1
+            count = 0
+            minx, maxx, miny, maxy = bw, -1, bh, -1
+            while stack:
+                i = stack.pop()
+                count += 1
+                cy, cx = divmod(i, bw)
+                if cx < minx: minx = cx
+                if cx > maxx: maxx = cx
+                if cy < miny: miny = cy
+                if cy > maxy: maxy = cy
+                if cx + 1 < bw and mask[i + 1] and not seen[i + 1]:
+                    seen[i + 1] = 1; stack.append(i + 1)
+                if cx and mask[i - 1] and not seen[i - 1]:
+                    seen[i - 1] = 1; stack.append(i - 1)
+                if cy + 1 < bh and mask[i + bw] and not seen[i + bw]:
+                    seen[i + bw] = 1; stack.append(i + bw)
+                if cy and mask[i - bw] and not seen[i - bw]:
+                    seen[i - bw] = 1; stack.append(i - bw)
+            if count > best[0]:
+                best = (count, maxx - minx + 1, maxy - miny + 1, minx)
+        count, cw, ch, _ = best
+        return {
+            "fraction": round(sum(mask) / total, 3),
+            "blob_share": round(count / total, 3),
+            "width": round(cw / bw, 3),
+            "height": round(ch / bh, 3),
+        }
+    except Exception:
+        return {"fraction": 0.0, "blob_share": 0.0, "width": 0.0, "height": 0.0}
+
+
+def face_count(path):
+    """Faces found by OpenCV's cascades, or None when OpenCV is not installed."""
+    try:
+        import cv2
+    except Exception:
+        return None
+    try:
+        img = cv2.imread(str(path))
+        if img is None:
+            return None
+        gray = cv2.equalizeHist(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
+        h, w = gray.shape[:2]
+        side = max(24, int(min(w, h) * 0.10))
+        total = 0
+        for name in ("haarcascade_frontalface_default.xml", "haarcascade_profileface.xml"):
+            cas = cv2.CascadeClassifier(cv2.data.haarcascades + name)
+            if cas.empty():
+                continue
+            total += len(cas.detectMultiScale(
+                gray, scaleFactor=1.1, minNeighbors=5, minSize=(side, side)
+            ))
+        return int(total)
+    except Exception:
+        return None
+
+
+def has_person(path):
+    """Whether a frame shows a person. Colour alone cannot tell a woman at sunset
+    from the sunset itself, so a face detector decides when one is installed, and
+    the tall-narrow skin cluster is only the fallback."""
+    faces = face_count(path)
+    if faces is not None:
+        return (faces > 0), {"faces": faces}
+    b = person_blob(path)
+    hit = (b["blob_share"] >= 0.10 and b["width"] <= 0.55 and b["height"] >= 0.30)
+    return hit, b
