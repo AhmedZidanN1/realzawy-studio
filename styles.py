@@ -369,3 +369,40 @@ def palette_from_image(path: str) -> tuple[str, ...]:
         r, g, b = pal[idx * 3: idx * 3 + 3]
         out.append(f"#{r:02X}{g:02X}{b:02X}")
     return tuple(out) or ("#1B1F24", "#E8DCC8", "#B5713A")
+
+# --- Grade and motion, per named style -------------------------------------
+# A style is its own grade and its own motion signature, not a shared filter.
+# grade: black and white points, warm highlights, cool shadows, saturation,
+# contrast, grain. motion: how the type enters, how the shot moves inside the
+# frame, and what the cut does between shots.
+GRADES: dict = {
+    "cinematic": dict(black=0.02, white=0.98, warm=0.05, cool=0.05, sat=0.92, contrast=1.05, grain=3),
+    "pixar3d": dict(black=0.03, white=0.99, warm=0.03, cool=0.02, sat=1.10, contrast=1.03, grain=2),
+    "anime": dict(black=0.02, white=1.00, warm=0.02, cool=0.04, sat=1.14, contrast=1.06, grain=0),
+    "papercut": dict(black=0.03, white=0.97, warm=0.06, cool=0.03, sat=1.05, contrast=1.04, grain=2),
+    "kinetic-type": dict(black=0.00, white=1.00, warm=0.00, cool=0.00, sat=1.00, contrast=1.10, grain=0),
+    "documentary": dict(black=0.03, white=0.97, warm=0.01, cool=0.01, sat=0.98, contrast=1.02, grain=3),
+    "watercolour": dict(black=0.05, white=0.96, warm=0.04, cool=0.02, sat=0.90, contrast=0.98, grain=2),
+    "comic": dict(black=0.01, white=1.00, warm=0.02, cool=0.02, sat=1.20, contrast=1.12, grain=0),
+    "biscouta": dict(black=0.04, white=0.95, warm=0.07, cool=0.04, sat=0.88, contrast=1.08, grain=4),
+}
+
+MOTION: dict = {
+    "cinematic": dict(entrance="rise", camera="push_in", cut="dissolve", pace=1.0),
+    "pixar3d": dict(entrance="pop", camera="push_in", cut="fade", pace=1.15),
+    "anime": dict(entrance="wipe", camera="drift_right", cut="cut", pace=1.3),
+    "papercut": dict(entrance="pop", camera="parallax", cut="slideup", pace=1.1),
+    "kinetic-type": dict(entrance="wipe", camera="none", cut="cut", pace=1.6),
+    "documentary": dict(entrance="rise", camera="drift_right", cut="fade", pace=0.85),
+    "watercolour": dict(entrance="fade", camera="parallax", cut="dissolve", pace=0.75),
+    "comic": dict(entrance="pop", camera="push_in", cut="cut", pace=1.45),
+    "biscouta": dict(entrance="rise", camera="parallax", cut="dip", pace=0.95),
+}
+
+
+def grade_of(style_id: str) -> dict:
+    return dict(GRADES.get(style_id, GRADES["cinematic"]))
+
+
+def motion_of(style_id: str) -> dict:
+    return dict(MOTION.get(style_id, MOTION["cinematic"]))
