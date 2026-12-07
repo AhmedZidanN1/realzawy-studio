@@ -276,6 +276,14 @@ async def run_creation_worker(
         final_timeline = await render_timeline_project(
             router, pdir, timeline, log_fn, skip_generation=re_render_only
         )
+        # What the reel is travels through the render. The renderer builds its own
+        # timeline from the pictures, so the properties that belong to the project
+        # rather than to the frames are put back on it here. Without this a proof
+        # is indistinguishable from his work to anything reading the finished reel,
+        # which is how a test ends up filed in his Drive.
+        final_timeline["proof"] = bool(config.get("proof") or final_timeline.get("proof"))
+        if int(config.get("shots") or 0) > 0:
+            final_timeline["shots"] = int(config.get("shots"))
         _gate = final_timeline.get("caption_gate") or {}
         _size = final_timeline.get("caption_size_pair") or {}
         _closed = final_timeline.get("caption_gate_ok")
