@@ -234,7 +234,7 @@ async def keep_awake_loop():
 
 
 @app.get("/api/caption/reference")
-async def caption_reference(style: str = "cinematic", height: int = 1920, width: int = 1080, text: str = ""):
+async def caption_reference(style: str = "cinematic", height: int = 1920, width: int = 1080, text: str = "", path: str = "plates"):
     """The size the studio solves for a face at a target ink height.
 
     The other build draws its own captions, so the number both builds have to
@@ -244,7 +244,7 @@ async def caption_reference(style: str = "cinematic", height: int = 1920, width:
     import base64
     import tempfile
 
-    from pipeline import write_caption_pngs
+    from pipeline import write_ass, write_caption_pngs
 
     def _b64_plate(plates) -> str:
         if not plates:
@@ -264,9 +264,20 @@ async def caption_reference(style: str = "cinematic", height: int = 1920, width:
             if part.strip()
         ]
     out = Path(tempfile.mkdtemp(prefix="caption-reference-"))
-    boxes, _plates, face = await asyncio.to_thread(
-        write_caption_pngs, scenes, out, width, height, get_style(style), out, 30
-    )
+    if path == "fallback":
+        # The same call the render makes when the plate draw raises, reached on
+        # purpose so the fallback is exercised rather than trusted.
+        boxes, _plates, face = (
+            await asyncio.to_thread(
+                write_ass, scenes, str(out / "reference.ass"), width, height, get_style(style), out
+            ),
+            [],
+            "subtitle-engine",
+        )
+    else:
+        boxes, _plates, face = await asyncio.to_thread(
+            write_caption_pngs, scenes, out, width, height, get_style(style), out, 30
+        )
     if not boxes:
         raise HTTPException(status_code=500, detail="no caption block was drawn")
     return {
@@ -276,7 +287,9 @@ async def caption_reference(style: str = "cinematic", height: int = 1920, width:
         "width": width,
         "height": height,
         "target_ink": target_ink,
-        "size": boxes[0].get("reel_size"),
+        "path": path,
+        "lines": boxes[0].get("lines"),
+        "size": boxes[0].get("reel_size") or boxes[0].get("size"),
         "median_ink": boxes[0].get("median_ink"),
         "ink_bottom_ratio": round(boxes[0]["bottom"] / float(height), 4),
         "plate_png_b64": _b64_plate(_plates),

@@ -209,18 +209,24 @@ def write_ass(
         if fpath:
             from PIL import ImageFont
 
-            while size > 20:
-                font = ImageFont.truetype(fpath, size)
-                wrapped = _wrap(text, font, avail)
-                widest = max(font.getlength(w) for w in wrapped)
-                if widest <= avail and len(wrapped) <= cap.max_lines:
-                    break
-                size -= 2
-            else:
-                font = ImageFont.truetype(fpath, size)
-                wrapped = _wrap(text, font, avail)[: cap.max_lines]
+            font = ImageFont.truetype(fpath, size)
+            wrapped = _wrap(text, font, avail)
+            widest = max(font.getlength(w) for w in wrapped)
+            # The fallback obeys the band like every other caption path. The size
+            # is the spec's and it does not come down; a line that will not sit
+            # inside the frame at that size is refused by name. This used to walk
+            # the size down by two until the line fitted and then clamp the whole
+            # reel to it, which is how a reel came out with captions at 57 percent
+            # of the band and nothing in the log to say why.
+            if widest > avail or len(wrapped) > cap.max_lines:
+                raise RuntimeError(
+                    _caption_refusal(
+                        text, int(round(widest)), avail, width, size, font_name,
+                        getattr(style, "id", ""),
+                        "the subtitle fallback cannot fit it at the band size",
+                    )
+                )
         item.update({"arabic": arabic, "font_name": font_name, "size": size, "wrapped": wrapped})
-        reel_size = min(reel_size, size)
         items.append(item)
 
     lines: list[str] = []
@@ -1346,6 +1352,11 @@ async def render_timeline_project(
                 f"Caption plates could not be drawn, fell back to the subtitle engine ({exc})",
                 {"blocks": len(boxes)},
             )
+    print(
+        "captions: drew with %s"
+        % ("the subtitle-engine fallback" if used_subtitle_engine else "the style's own plates"),
+        flush=True,
+    )
     bed = caption_bed(boxes, width, height, assets_dir, project_dir / "caption_bed.png")
     if bed:
         await log_fn(
