@@ -2,13 +2,25 @@
   "spec_version": 1,
   "read_by": "styles.py",
   "read_by_sha256": "9bda8e9400e8b051a34f9232480aeb61bb356ffb21d7a527c127c3bab317d115",
-  "note": "The caption band for every reel. Both studios read this file; no style and no lane carries its own size, bottom line or bed. Values are ratios of frame height except the fade frames (at 30fps), the shadow pixels (measured at 1920) and lines. read_by_sha256 is the sha256 of the committed styles.py, byte for byte, including its final newline.",
-  "ink_height_ratio": 0.0284,
+  "note": "The caption band for every reel. Both studios read this file; no style and no lane carries its own size, bottom line or bed. ink_height_ratio and ink_bottom_ratio are measured from reel DfUkYeDTvp4 and their provenance sits beside them in ink_provenance. Values are ratios of frame height except the fade frames (at 30fps), the shadow pixels (measured at 1920), lines (the most a band may stack) and line_gap_ratio (spacing between stacked lines, as a multiple of the type size). A line that does not fit splits at a clause and stacks upward from ink_bottom_ratio; it never shrinks. read_by_sha256 is the sha256 of the committed styles.py, byte for byte, including its final newline.",
+  "ink_height_ratio": 0.0229,
   "ink_bottom_ratio": 0.805,
-  "shadow_blur_px": 12.0,
-  "shadow_offset_px": 3.0,
+  "shadow_blur_px": 12,
+  "shadow_offset_px": 3,
   "shadow_alpha": 0.5,
   "fade_in_frames": 9,
   "fade_out_frames": 8,
-  "lines": 1
+  "lines": 2,
+  "line_gap_ratio": 1.3,
+  "ink_provenance": {
+    "source": "reel DfUkYeDTvp4, measured",
+    "method": "ink height of 11 caption lines at 15 timestamps on the real frames",
+    "ink_px_at_1920": {
+      "min": 35,
+      "median": 44,
+      "max": 47
+    },
+    "ink_height_ratio": 0.0229,
+    "ink_bottom_ratio_measured": 0.8056
+  }
 }

@@ -403,6 +403,47 @@ def _font_covers(path: str, text: str) -> bool:
         return True
 
 
+def _ink_w(bbox) -> int:
+    """The width of an ink box, from the tuple measure() returns."""
+    return int(bbox[2] - bbox[0])
+
+
+def _caption_refusal(line, measured, avail, frame_w, size, face, lane, why) -> str:
+    """A caption that does not fit says exactly what to change, without opening
+    the code: the line, the width it measured, the width it had, the frame, the
+    size, the face and the lane."""
+    return (
+        "caption does not fit the band: line %r measures %d px of %d px available on a "
+        "%d px frame, at size %d in %s (lane %s), and %s. Rewrite the line or split it "
+        "at a clause; the band size does not come down."
+        % (line, measured, avail, frame_w, size, face, lane, why)
+    )
+
+
+def _split_at_clause(text, font, avail, rtl, measure_fn):
+    """Split a line once, at the strongest clause marker whose two pieces both
+    fit the band. Strongest first: a dash, a colon, an Arabic comma, then a
+    Latin comma. Returns [] when no marker yields two pieces that fit, and the
+    caller refuses rather than shrinking the type."""
+    for marker in ("—", "–", " - ", ":", "؛", "،", ",", "…"):
+        best = None
+        at = text.find(marker)
+        while at != -1:
+            left = text[: at + len(marker)].strip()
+            right = text[at + len(marker):].strip().strip("،؛,.:")
+            if left and right:
+                wl = _ink_w(measure_fn(left, font, rtl))
+                wr = _ink_w(measure_fn(right, font, rtl))
+                if wl <= avail and wr <= avail:
+                    key = (abs(wl - wr), wl + wr)
+                    if best is None or key < best[0]:
+                        best = (key, left, right)
+            at = text.find(marker, at + 1)
+        if best:
+            return [best[1], best[2]]
+    return []
+
+
 def _caption_face(text: str, family: str, bold: bool) -> tuple[str | None, str]:
     """The file that will draw this line and the family it came from."""
     tried = [(family, bold), (family, True), (family, False)]
@@ -659,45 +700,71 @@ def write_caption_pngs(
             if len(words) > 1:
                 second_word = words[-1]
                 line = " ".join(words[:-1])
-        # One line, shown whole. If it cannot sit inside the frame at the band
-        # size, this line shrinks to fit; it never stacks into a second row and
-        # it never runs off the edge.
+        # One size for the reel, and a line either fits at that size or it does
+        # not. It never shrinks to fit: a caption at 57 percent of the band is
+        # what the loop that used to live here did, and every gate downstream
+        # passed it. A line that is too wide splits once at a clause boundary,
+        # both pieces keep the reel size, and they stack upward from the band
+        # line. A single clause that still does not fit stops the render and
+        # names itself, because a refused reel is cheap and a small caption is
+        # not.
         line_size = reel_size
         font = _open_face(fpath, line_size, face_family, bold)
-        plate = draw_plate(line, font, rtl, cap.colour, f"{sc.get('id')}_{index}")
-        # Width is the only reason to shrink below that: the line stays one line.
-        b = measure(line, font, rtl)
-        while (b[2] - b[0]) > avail and line_size > 16:
-            line_size -= 2
-            font = _open_face(fpath, line_size, face_family, bold)
-            plate = draw_plate(line, font, rtl, cap.colour, f"{sc.get('id')}_{index}")
-            b = measure(line, font, rtl)
-        left = max(0, int(round(width / 2 - (plate["ink_left"] + plate["ink_right"]) / 2)))
-        top = band_bottom - plate["ink_bottom"]
+        pieces = [line]
+        if _ink_w(measure(line, font, rtl)) > avail:
+            pieces = _split_at_clause(line, font, avail, rtl, measure)
+            if not pieces:
+                raise RuntimeError(
+                    _caption_refusal(line, _ink_w(measure(line, font, rtl)), avail, width,
+                                     line_size, face_family, style.id,
+                                     "there is no clause boundary to split at")
+                )
+            for _piece in pieces:
+                _pw = _ink_w(measure(_piece, font, rtl))
+                if _pw > avail:
+                    raise RuntimeError(
+                        _caption_refusal(line, _pw, avail, width, line_size, face_family,
+                                         style.id, "the split piece %r is still too wide" % _piece)
+                    )
+
+        # The block grows upward, never downward: the lowest piece keeps the
+        # band line at the spec's 0.805, and every piece above it sits one line
+        # gap over the ink top of the piece below. The gap is the spec's, not a
+        # number invented here.
+        _gap = int(round(line_size * float(spec.get("line_gap_ratio", 1.30))))
+        _cursor_bottom = band_bottom
+        _spans = []
+        for _piece in reversed(pieces):
+            _f = _open_face(fpath, line_size, face_family, bold)
+            _p = draw_plate(_piece, _f, rtl, cap.colour, "%s_%d_%d" % (sc.get("id"), index, len(_spans)))
+            _top = _cursor_bottom - _p["ink_bottom"]
+            _left = max(0, int(round(width / 2 - (_p["ink_left"] + _p["ink_right"]) / 2)))
+            plates.append(
+                {
+                    "png": _p["png"],
+                    "left": _left,
+                    "top": _top,
+                    "start": start,
+                    "end": start + dur,
+                    "rise": 0,
+                    "fade": fade_in,
+                    "fade_out": fade_out,
+                }
+            )
+            _spans.append((_top + _p["ink_top"], _left + _p["ink_left"], _left + _p["ink_right"]))
+            _cursor_bottom = _top + _p["ink_top"] - _gap
         boxes.append(
             {
                 "shot": sc.get("id"),
                 "start": start,
                 "end": start + dur,
-                "top": top + plate["ink_top"],
+                "top": min(sp[0] for sp in _spans),
                 "bottom": band_bottom,
-                "left": left + plate["ink_left"],
-                "right": left + plate["ink_right"],
-                "lines": 1,
+                "left": min(sp[1] for sp in _spans),
+                "right": max(sp[2] for sp in _spans),
+                "lines": len(pieces),
                 "size": line_size,
                 "face": face_family,
-            }
-        )
-        plates.append(
-            {
-                "png": plate["png"],
-                "left": left,
-                "top": top,
-                "start": start,
-                "end": start + dur,
-                "rise": 0,
-                "fade": fade_in,
-                "fade_out": fade_out,
             }
         )
         face_used = face_family
