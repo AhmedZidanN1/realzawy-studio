@@ -1548,7 +1548,7 @@ async def render_timeline_project(
             )
             _plate_png = None
             for _p in plates:
-                if abs(float(_p["start"]) - float(_box["start"])) < 0.001 and _p["png"].endswith(".png"):
+                if abs(float(_p["start"]) - float(_box["start"])) < 0.001:
                     _plate_png = _p["png"]
                     break
             if not _plate_png or not _frm.exists():
