@@ -258,6 +258,98 @@ async def providers():
     return {"providers": router.snapshot()}
 
 
+@app.get("/api/providers/probe")
+async def probe_providers(modality: str = "llm", limit: int = 5):
+    """Ask Hugging Face which models it actually serves on the free tier, then
+    call them. A key that is set proves nothing; a call that answers does."""
+    import httpx
+
+    token = os.getenv("HF_TOKEN", "")
+    if not token:
+        return {"error": "HF_TOKEN is not set"}
+    tags = {
+        "llm": "text-generation",
+        "image": "text-to-image",
+        "tts": "text-to-speech",
+        "video": "text-to-video",
+    }
+    tag = tags.get(modality, modality)
+    count = max(1, min(limit, 12))
+    results = []
+    async with httpx.AsyncClient(timeout=120.0) as client:
+        listing = await client.get(
+            "https://huggingface.co/api/models",
+            params={
+                "inference_provider": "hf-inference",
+                "pipeline_tag": tag,
+                "limit": count,
+                "sort": "downloads",
+                "direction": -1,
+            },
+        )
+        listed = []
+        if listing.status_code == 200:
+            try:
+                listed = [m.get("id") for m in listing.json() if m.get("id")]
+            except Exception:
+                listed = []
+        for model_id in listed:
+            started = time.time()
+            try:
+                if modality == "llm":
+                    resp = await client.post(
+                        "https://router.huggingface.co/v1/chat/completions",
+                        headers={"Authorization": f"Bearer {token}"},
+                        json={
+                            "model": model_id,
+                            "messages": [
+                                {"role": "user", "content": "Reply with the single word: ready"}
+                            ],
+                            "max_tokens": 16,
+                        },
+                    )
+                elif modality == "image":
+                    resp = await client.post(
+                        f"https://router.huggingface.co/hf-inference/models/{model_id}",
+                        headers={"Authorization": f"Bearer {token}", "Accept": "image/png"},
+                        json={"inputs": "a red apple on a wooden table"},
+                    )
+                else:
+                    resp = await client.post(
+                        f"https://router.huggingface.co/hf-inference/models/{model_id}",
+                        headers={"Authorization": f"Bearer {token}"},
+                        json={"inputs": "hello there, this is a short test."},
+                    )
+                results.append(
+                    {
+                        "model": model_id,
+                        "status": resp.status_code,
+                        "ok": resp.status_code == 200,
+                        "ms": int((time.time() - started) * 1000),
+                        "content_type": resp.headers.get("content-type", ""),
+                        "bytes": len(resp.content),
+                        "body": resp.text[:700],
+                    }
+                )
+            except Exception as exc:
+                results.append(
+                    {
+                        "model": model_id,
+                        "status": None,
+                        "ok": False,
+                        "ms": int((time.time() - started) * 1000),
+                        "body": f"{type(exc).__name__}: {exc}"[:700],
+                    }
+                )
+    return {
+        "modality": modality,
+        "tag": tag,
+        "list_status": listing.status_code,
+        "listed": listed,
+        "results": results,
+    }
+
+
 @app.post("/api/projects")
 async def create_project(req: CreateJobRequest):
     pid = uuid.uuid4().hex[:12]
