@@ -406,3 +406,21 @@ def grade_of(style_id: str) -> dict:
 
 def motion_of(style_id: str) -> dict:
     return dict(MOTION.get(style_id, MOTION["cinematic"]))
+
+# A style's display face and weight, so two styles never read as one channel
+# with two filters. Families here ship with the image (see Dockerfile).
+FACES: dict = {
+    "cinematic": dict(family="Noto Naskh Arabic", bold=False),
+    "pixar3d": dict(family="Almarai", bold=True),
+    "anime": dict(family="Cairo", bold=True),
+    "papercut": dict(family="Reem Kufi", bold=True),
+    "kinetic-type": dict(family="Tajawal", bold=True),
+    "documentary": dict(family="Changa", bold=False),
+    "watercolour": dict(family="El Messiri", bold=False),
+    "comic": dict(family="Lemonada", bold=True),
+    "biscouta": dict(family="Amiri", bold=True),
+}
+
+
+def face_of(style_id: str) -> dict:
+    return dict(FACES.get(style_id, FACES["cinematic"]))
