@@ -1321,8 +1321,15 @@ async def render_timeline_project(
     rendered_clips: list[Path] = []
     voice_segments: list[Path] = []
 
-    for sc in scenes:
+    for _pos, sc in enumerate(scenes, start=1):
         shot_id = sc["id"]
+        # Which clip of how many, said before the work rather than after it. A
+        # fifteen-minute reel behind a spinner is indistinguishable from a hang.
+        await log_fn(
+            "progress",
+            "%d of %d" % (_pos, len(scenes)),
+            {"stage": "shot", "done": _pos, "total": len(scenes)},
+        )
         img_path = assets_dir / f"{shot_id}_keyframe.png"
         raw_clip_path = assets_dir / f"{shot_id}_raw.mp4"
         proc_clip_path = assets_dir / f"{shot_id}_proc.mp4"

@@ -24,6 +24,19 @@ function statusWord(status?: string) {
   return STATUS_WORDS[status] || "جاهز";
 }
 
+// The render says which clip it is on. The studio shows that instead of a
+// spinner, because fifteen minutes of a spinner looks the same as a hang.
+function latestProgress(detail: any): { done: number; total: number } | null {
+  const logs = Array.isArray(detail?.logs) ? detail.logs : [];
+  for (let i = logs.length - 1; i >= 0; i -= 1) {
+    const meta = logs[i]?.meta || {};
+    if (logs[i]?.event === "progress" && meta.total > 0) {
+      return { done: Number(meta.done) || 0, total: Number(meta.total) || 0 };
+    }
+  }
+  return null;
+}
+
 function App() {
   const [tab, setTab] = useState<"create" | "edit">("create");
   const [projects, setProjects] = useState<any[]>([]);
@@ -234,6 +247,7 @@ function App() {
             initialTimeline={activeDetail?.timeline || null}
             updatedAt={activeDetail?.updated_at}
             status={activeDetail?.status}
+            progress={latestProgress(activeDetail)}
             onRenderTimeline={handleRenderTimeline}
           />
         )}

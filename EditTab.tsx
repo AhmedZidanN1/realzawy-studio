@@ -26,6 +26,7 @@ interface EditTabProps {
   initialTimeline: TimelineProject | null;
   updatedAt?: number;
   status?: string;
+  progress?: { done: number; total: number } | null;
   onRenderTimeline: (timeline: TimelineProject) => Promise<void>;
 }
 
@@ -67,6 +68,7 @@ export const EditTab: React.FC<EditTabProps> = ({
   initialTimeline,
   updatedAt,
   status,
+  progress,
   onRenderTimeline,
 }) => {
   const [timeline, setTimeline] = useState<TimelineProject | null>(initialTimeline);
@@ -197,7 +199,11 @@ export const EditTab: React.FC<EditTabProps> = ({
                 className="max-h-[340px] w-auto rounded-2xl"
               />
             ) : (
-              <div className="text-xs text-zinc-500">جارٍ التنفيذ…</div>
+              <div className="text-xs text-zinc-500">
+                {progress && progress.total > 0 && progress.done > 0
+                  ? `المقطع ${arNum(Math.min(progress.done, progress.total))} من ${arNum(progress.total)}`
+                  : "جارٍ التنفيذ…"}
+              </div>
             )}
 
             {frameEval?.scene?.subtitle && (
