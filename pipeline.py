@@ -414,6 +414,107 @@ def _ink_w(bbox) -> int:
     return int(bbox[2] - bbox[0])
 
 
+def _plate_mask_ink(png_path) -> int:
+    """Glyph ink height taken from the plate itself: the rows that carry real
+    type, alpha above 200. The plate's ink box also carries the shadow and the
+    anti-aliased edge, and aiming that box at a number measured from glyph
+    pixels on a finished frame is the mismatch that made the captions small.
+    This measures the glyphs, which is what the contrast gate measures too."""
+    try:
+        import numpy as np
+        from PIL import Image
+
+        a = np.asarray(Image.open(png_path).convert("RGBA"))[:, :, 3]
+        rows = np.where((a > 200).sum(axis=1) > 0)[0]
+        return int(rows.max() - rows.min() + 1) if len(rows) else 0
+    except Exception:
+        return 0
+
+
+def _frame_contrast(frame_png, box: dict, plate_png: str, inset_x: int = 0, inset_y: int = 0) -> dict:
+    """Contrast between the core glyph ink and the core of whatever sits behind
+    it. Both are measured inside the block's core: the box pulled in by the
+    scrim's margin and feather, so the falloff never enters either side of the
+    ratio. A padded line box with the feather in it reads low, about nine
+    percent on the median and much worse on the worst frame, which is enough to
+    pass or fail the wrong take. Core against core, always.
+
+    Glyph pixels are the plate's alpha above 200: the type, not its shadow.
+    Background is the median luminance of the non-glyph pixels in the same core.
+    The scrim, when there is one, is part of that background, because the scrim
+    is what the type fights."""
+    import numpy as np
+    from PIL import Image
+
+    frame = np.asarray(Image.open(frame_png).convert("RGB")).astype(float)
+    plate = np.asarray(Image.open(plate_png).convert("RGBA"))[:, :, 3]
+    glyph = plate > 200
+    top, left = int(box["top"]), int(box["left"])
+    h, w = glyph.shape
+    h = min(h, frame.shape[0] - top)
+    w = min(w, frame.shape[1] - left)
+    glyph = glyph[:h, :w]
+    patch = frame[top:top + h, left:left + w]
+    # the core: what is left after the margin and the feather are taken off
+    if inset_y or inset_x:
+        if h > 2 * inset_y + 4 and w > 2 * inset_x + 4:
+            glyph = glyph[inset_y:h - inset_y, inset_x:w - inset_x]
+            patch = patch[inset_y:h - inset_y, inset_x:w - inset_x]
+    if not glyph.any() or glyph.all():
+        return {"ratio": 0.0, "glyph": 0.0, "bg": 0.0, "core_px": int(glyph.size)}
+
+    def _lum(rgb):
+        c = rgb / 255.0
+        c = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+        return 0.2126 * c[:, :, 0] + 0.7152 * c[:, :, 1] + 0.0722 * c[:, :, 2]
+
+    L = _lum(patch)
+    gl = float(L[glyph].mean())
+    bg = float(np.median(L[~glyph]))
+    ratio = (max(gl, bg) + 0.05) / (min(gl, bg) + 0.05)
+    return {"ratio": round(ratio, 2), "glyph": round(gl, 3), "bg": round(bg, 3), "core_px": int(glyph.size)}
+
+
+def _frame_ink(frame_png, box: dict, plate_png: str) -> int:
+    """Core glyph ink height as it actually landed on the finished frame: the
+    frame's own bright pixels, row by row, inside the block's core. This is the
+    measurement the reference was graded with, so the pair it forms with the
+    plate number is like for like."""
+    import numpy as np
+    from PIL import Image
+
+    frame = np.asarray(Image.open(frame_png).convert("RGB"))
+    top, left = int(box["top"]), int(box["left"])
+    right, bottom = int(box["right"]), int(box["bottom"])
+    patch = frame[max(0, top):bottom, max(0, left):right]
+    if patch.size == 0:
+        return 0
+    white = (patch[:, :, 0] > 225) & (patch[:, :, 1] > 225) & (patch[:, :, 2] > 225)
+    rows = np.where(white.sum(axis=1) > 2)[0]
+    return int(rows.max() - rows.min() + 1) if len(rows) else 0
+
+
+def _scrim_plate(out_png, box: dict, width: int, height: int, alpha: float) -> dict:
+    """A dark scrim confined to the text block: the block's rows and columns plus
+    a small margin, feathered, nothing around individual glyphs. It is the shape
+    the reference reel uses, not a drop shadow."""
+    from PIL import Image, ImageDraw, ImageFilter
+
+    pad_x, pad_y, feather = 14, 8, 7
+    left = max(0, int(box["left"]) - pad_x)
+    top = max(0, int(box["top"]) - pad_y)
+    right = min(width, int(box["right"]) + pad_x)
+    bottom = min(height, int(box["bottom"]) + pad_y)
+    w, h = max(1, right - left), max(1, bottom - top)
+    mask = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(mask).rectangle([0, 0, w - 1, h - 1], fill=255)
+    mask = mask.filter(ImageFilter.GaussianBlur(feather))
+    plate = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    plate.putalpha(mask.point(lambda v: int(v * alpha)))
+    plate.save(out_png)
+    return {"png": str(out_png), "left": left, "top": top}
+
+
 def _caption_refusal(line, measured, avail, frame_w, size, face, lane, why) -> str:
     """A caption that does not fit says exactly what to change, without opening
     the code: the line, the width it measured, the width it had, the frame, the
@@ -669,7 +770,7 @@ def write_caption_pngs(
         for _line, _rtl, _fpath, _fam in _lines:
             _f = _open_face(_fpath, _probe_size, _fam, bold)
             _p = draw_plate(_line, _f, _rtl, cap.colour, "_probe")
-            _inks.append(max(1, _p["ink_h"]))
+            _inks.append(max(1, _plate_mask_ink(_p["png"]) or _p["ink_h"]))
         _inks.sort()
         _med = _inks[len(_inks) // 2]
         _key = (abs(_med - target_ink), _probe_size)
@@ -1416,7 +1517,135 @@ async def render_timeline_project(
         )
         graph_parts.append(f"{current}subtitles=filename='{escaped_ass}'[vsub]")
         current = "[vsub]"
+    # Contrast gate. Every block is graded against the pixels actually behind
+    # it, inside its own box, with any scrim counted as background, because the
+    # scrim is what the type fights. The worst block is reported every time; a
+    # block under the floor gets a scrim built from its own background, and the
+    # blocks that already read get nothing.
+    # The definition the numbers in this gate are produced under, recorded with
+    # them so a later re-measure lands on the same figure: ink is the core glyph
+    # height (plate alpha above 200, shadow and padding excluded) and contrast
+    # is core glyph ink against the core of the background, measured inside the
+    # block pulled in by the scrim margin and feather. Never a padded line box.
+    _CORE_INSET_X = 21
+    _CORE_INSET_Y = 15
+    _GATE_DEFINITION = (
+        "ink: core glyph height, plate alpha > 200, shadow and padding excluded; "
+        "contrast: core glyph ink vs the median luminance of the non-glyph pixels in the "
+        "same core, core inset 21 px horizontally and 15 px vertically, scrim counted as background"
+    )
+    scrims: dict[float, dict] = {}
+    gate_worst = None
+    try:
+        import numpy as _np  # noqa: F401
+
+        for _bi, _box in enumerate(boxes):
+            _mid = (float(_box["start"]) + float(_box["end"])) / 2.0
+            _frm = project_dir / ("contrast_%02d.png" % _bi)
+            await run_cmd(
+                ["ffmpeg", "-y", "-v", "error", "-ss", "%.3f" % _mid, "-i", str(video_track),
+                 "-frames:v", "1", str(_frm)]
+            )
+            _plate_png = None
+            for _p in plates:
+                if abs(float(_p["start"]) - float(_box["start"])) < 0.001 and _p["png"].endswith(".png"):
+                    _plate_png = _p["png"]
+                    break
+            if not _plate_png or not _frm.exists():
+                continue
+            _before = _frame_contrast(str(_frm), _box, _plate_png, _CORE_INSET_X, _CORE_INSET_Y)
+            _after = _before
+            _alpha = 0.0
+            if _before["ratio"] < 4.5:
+                for _a in [x / 100.0 for x in range(10, 90, 5)]:
+                    _scrim = _scrim_plate(project_dir / ("scrim_%02d.png" % _bi), _box, width, height, _a)
+                    _composite = project_dir / ("contrast_%02d_scrim.png" % _bi)
+                    await run_cmd(
+                        [
+                            "ffmpeg", "-y", "-v", "error", "-i", str(_frm),
+                            "-i", _scrim["png"], "-filter_complex",
+                            "overlay=%d:%d" % (_scrim["left"], _scrim["top"]), str(_composite),
+                        ]
+                    )
+                    _after = _frame_contrast(str(_composite), _box, _plate_png, _CORE_INSET_X, _CORE_INSET_Y)
+                    _alpha = _a
+                    if _after["ratio"] >= 12.0 or _a >= 0.85:
+                        break
+                scrims[round(float(_box["start"]), 3)] = _scrim
+            _row = {
+                "shot": _box.get("shot"),
+                "at": round(_mid, 2),
+                "contrast": _before["ratio"],
+                "scrim_alpha": round(_alpha, 2),
+                "contrast_after": _after["ratio"],
+                "size": _box.get("size"),
+            }
+            if gate_worst is None or _row["contrast_after"] < gate_worst["contrast_after"]:
+                gate_worst = _row
+            await log_fn(
+                "caption_contrast",
+                "Caption %s at %.2fs reads %.2f:1 against its own background%s"
+                % (_row["shot"], _row["at"], _row["contrast"],
+                   (", %.2f:1 with a %.2f scrim" % (_row["contrast_after"], _row["scrim_alpha"]))
+                   if _row["scrim_alpha"] else ""),
+                _row,
+            )
+        if gate_worst:
+            await log_fn(
+                "caption_contrast_worst",
+                "Worst caption block: %s at %.2fs, %.2f:1 after the treatment, target 12:1, floor 4.5:1"
+                % (gate_worst["shot"], gate_worst["at"], gate_worst["contrast_after"]),
+                gate_worst,
+            )
+        timeline["caption_gate"] = {
+            "ran": True,
+            "definition": _GATE_DEFINITION,
+            "floor": 4.5,
+            "aim": 12.0,
+            "worst": gate_worst,
+            "ok": bool(gate_worst and gate_worst["contrast_after"] >= 4.5),
+        }
+        timeline["caption_gate_ok"] = timeline["caption_gate"]["ok"]
+    except Exception as exc:
+        # The gate fails closed on the artifact, not on the render: the reel is
+        # still burned, because burning it again costs a generation, but the
+        # artifact says the gate did not run. An ungated reel is not a reel that
+        # passed, and nothing downstream may treat it as one.
+        timeline["caption_gate"] = {"ran": False, "error": "%s: %s" % (type(exc).__name__, exc)}
+        timeline["caption_gate_ok"] = False
+        await log_fn(
+            "caption_gate_failed",
+            "The caption contrast gate did not run (%s). This reel is ungated and must not "
+            "be reported complete or published." % exc,
+            {"ran": False},
+        )
+
     for plate_index, plate in enumerate(plates):
+        _skey = round(float(plate["start"]), 3)
+        if _skey in scrims and not scrims[_skey].get("placed"):
+            scrims[_skey]["placed"] = True
+            _s = scrims[_skey]
+            cmd_mux.extend(
+                [
+                    "-loop", "1", "-framerate", str(fps),
+                    "-t", f"{total_dur + 0.5:.3f}",
+                    "-i", str(_s["png"]),
+                ]
+            )
+            _st = float(plate["start"])
+            _en = float(plate["end"])
+            _fo = float(plate.get("fade_out", plate.get("fade", 0.3)))
+            graph_parts.append(
+                f"[{next_input}:v]format=rgba,"
+                f"fade=in:st={_st:.3f}:d=0.10:alpha=1,"
+                f"fade=out:st={max(_st, _en - _fo):.3f}:d={_fo:.3f}:alpha=1[scr{plate_index}]"
+            )
+            graph_parts.append(
+                f"{current}[scr{plate_index}]overlay=x={int(_s['left'])}:y={int(_s['top'])}"
+                f":enable='between(t,{_st:.3f},{_en:.3f})':eof_action=pass[vs{plate_index}]"
+            )
+            current = f"[vs{plate_index}]"
+            next_input += 1
         cmd_mux.extend(
             [
                 "-loop", "1", "-framerate", str(fps),
@@ -1446,6 +1675,52 @@ async def render_timeline_project(
         )
         current = f"[v{plate_index}]"
         next_input += 1
+    # The size pair. The plate solved to a number; this measures the finished
+    # frame with the same mask and reports both. If the frame does not land on
+    # 0.0260 of the height the translation is wrong, the reel is the wrong size,
+    # and the artifact says so with both numbers attached instead of a warning
+    # nobody reads.
+    try:
+        _probe = project_dir / "size_probe.png"
+        _pair = []
+        for _bi, _box in enumerate(boxes):
+            _mid = (float(_box["start"]) + float(_box["end"])) / 2.0
+            _pp = None
+            for _p in plates:
+                if abs(float(_p["start"]) - float(_box["start"])) < 0.001:
+                    _pp = _p["png"]
+                    break
+            if not _pp:
+                continue
+            await run_cmd(
+                ["ffmpeg", "-y", "-v", "error", "-ss", "%.3f" % _mid, "-i", str(pre_fps),
+                 "-frames:v", "1", str(_probe)]
+            )
+            _ink = _frame_ink(str(_probe), _box, _pp)
+            _pair.append({"shot": _box.get("shot"), "at": round(_mid, 2),
+                          "plate_ink": _plate_mask_ink(_pp), "frame_ink": _ink,
+                          "frame_ratio": round(_ink / float(height), 4)})
+        if _pair:
+            _med = sorted(x["frame_ratio"] for x in _pair)[len(_pair) // 2]
+            timeline["caption_size_pair"] = {
+                "target_ratio": 0.0260,
+                "plate_ratio": round(float(spec.get("ink_height_ratio", 0)), 4),
+                "blocks": _pair,
+                "frame_median_ratio": _med,
+                "ok": abs(_med - 0.0260) <= 0.0026,
+            }
+            await log_fn(
+                "caption_size_pair",
+                "Caption size: plate solved to %.4f, finished frame measured %.4f (target 0.0260)"
+                % (float(spec.get("ink_height_ratio", 0)), _med),
+                timeline["caption_size_pair"],
+            )
+            if not timeline["caption_size_pair"]["ok"]:
+                timeline["caption_gate_ok"] = False
+    except Exception as exc:
+        timeline["caption_size_pair"] = {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)}
+        timeline["caption_gate_ok"] = False
+
     graph_parts.append(f"{current}format=yuv420p[v]")
     cmd_mux.extend(["-filter_complex", ";".join(graph_parts), "-map", "[v]", "-map", "1:a"])
     cmd_mux.extend(

@@ -190,12 +190,38 @@ async def run_creation_worker(
         final_timeline = await render_timeline_project(
             router, pdir, timeline, log_fn, skip_generation=re_render_only
         )
+        _gate = final_timeline.get("caption_gate") or {}
+        _size = final_timeline.get("caption_size_pair") or {}
+        _closed = final_timeline.get("caption_gate_ok")
+        if _closed is None:
+            _closed = bool(_gate.get("ok")) and bool(_size.get("ok", True))
+        _status = "completed" if _closed else "failed"
+        _error = None
+        if not _closed:
+            if not _gate.get("ran"):
+                _error = "caption gate did not run: %s" % _gate.get("error", "unknown")
+            elif not _gate.get("ok"):
+                _worst = _gate.get("worst") or {}
+                _error = (
+                    "caption contrast below the floor: worst block %s at %ss reads %s:1 "
+                    "(floor 4.5:1)"
+                    % (_worst.get("shot"), _worst.get("at"), _worst.get("contrast_after"))
+                )
+            elif not _size.get("ok", True):
+                _error = (
+                    "caption size did not land: plate %.4f, frame %s (target 0.0260)"
+                    % (float(_size.get("plate_ratio") or 0), _size.get("frame_median_ratio"))
+                )
+            else:
+                _error = "caption gate failed"
         async with aiosqlite.connect(DB_PATH) as db:
             await db.execute(
-                "UPDATE projects SET status = 'completed', updated_at = ?, timeline_json = ? WHERE id = ?",
-                (time.time(), json.dumps(final_timeline), project_id),
+                "UPDATE projects SET status = ?, updated_at = ?, timeline_json = ?, error = ? WHERE id = ?",
+                (_status, time.time(), json.dumps(final_timeline), _error, project_id),
             )
             await db.commit()
+        if _error:
+            await append_log(project_id, "caption_gate_blocked", _error, {})
     except Exception as exc:
         await append_log(project_id, "job_error", str(exc), {})
         async with aiosqlite.connect(DB_PATH) as db:

@@ -3,7 +3,7 @@
   "read_by": "styles.py",
   "read_by_sha256": "e1df1f09035c0a7f3fc79a9fae6623985e11340abb715b0f83b0df464bae1d4d",
   "note": "The caption band for every reel. Both studios read this file; no style and no lane carries its own size, bottom line or bed. ink_height_ratio and ink_bottom_ratio are measured from reel DfUkYeDTvp4 and their provenance sits beside them in ink_provenance. Values are ratios of frame height except the fade frames (at 30fps), the shadow pixels (measured at 1920), lines (the most a band may stack) and line_gap_ratio (spacing between stacked lines, as a multiple of the type size). A line that does not fit splits at a clause and stacks upward from ink_bottom_ratio; it never shrinks. read_by_sha256 is the sha256 of the committed styles.py, byte for byte, including its final newline.",
-  "ink_height_ratio": 0.0229,
+  "ink_height_ratio": 0.0305,
   "ink_bottom_ratio": 0.805,
   "shadow_blur_px": 12,
   "shadow_offset_px": 3,
@@ -22,5 +22,7 @@
     },
     "ink_height_ratio": 0.0229,
     "ink_bottom_ratio_measured": 0.8056
-  }
+  },
+  "ink_plate_ratio": 0.0305,
+  "ink_height_ratio_derivation": "0.0305 is the plate-mask number the solve grades against. It was derived, not chosen: the reference reel DfUkYeDTvp4 measures 50 px of glyph ink at 1920 on finished frames with the white mask (11+ lines, median), which is 33.3 px at 1280 and 0.0260 of the height. Measured on the plates themselves at the same size, the plate reads about 30 where the finished frame reads 25, so the plate number that lands the frame on 0.0260 is 0.0305. After every render both numbers are logged: what the plate solved to, and what the finished frame measured. If they disagree the translation is wrong and the log says so."
 }
