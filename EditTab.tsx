@@ -91,6 +91,21 @@ export const EditTab: React.FC<EditTabProps> = ({
   }, [projectId, updatedAt, initialTimeline]);
 
   if (!timeline || !timeline.scenes?.length) {
+    // A render that is still being made has no timeline yet, so this tab used to
+    // tell him to go and make one. It says which clip is being made instead.
+    if (projectId && (status === "running" || status === "queued")) {
+      return (
+        <div className="h-[calc(100vh-120px)] flex flex-col items-center justify-center gap-3 border border-white/[0.08] rounded-3xl bg-white/[0.02]">
+          <div className="text-sm font-semibold text-white">نجهّز الريل…</div>
+          <div className="text-xs text-zinc-400" dir="rtl">
+            {progress && progress.total > 0 && progress.done > 0
+              ? `المقطع ${arNum(Math.min(progress.done, progress.total))} من ${arNum(progress.total)}`
+              : "ما زلنا في البداية."}
+          </div>
+          <div className="text-xs text-zinc-500">يمكنك إغلاق الصفحة، والعمل يستمر.</div>
+        </div>
+      );
+    }
     return (
       <div className="h-[calc(100vh-120px)] flex items-center justify-center border border-white/[0.08] rounded-3xl bg-white/[0.02] text-zinc-400 text-sm">
         أنشئ فيديو من تبويب الإنشاء أولاً ليظهر على الخط الزمني.

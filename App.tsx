@@ -237,6 +237,7 @@ function App() {
           <CreateTab
             projects={projects}
             activeProject={activeDetail}
+            progress={latestProgress(activeDetail)}
             onSelectProject={(id) => setActiveId(id)}
             onCreate={handleCreate}
             onOpenInEditor={() => setTab("edit")}

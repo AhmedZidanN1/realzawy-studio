@@ -15,6 +15,7 @@ import { SpatialStage3D } from "./SpatialStage3D";
 interface CreateTabProps {
   projects: any[];
   activeProject: any;
+  progress?: { done: number; total: number } | null;
   onSelectProject: (id: string) => void;
   onCreate: (
     prompt: string,
@@ -41,9 +42,13 @@ const LENGTHS = [
   { value: 30, label: "طويل" },
 ];
 
+const arDigits = (n: number) =>
+  String(n).replace(/[0-9]/g, (d) => "٠١٢٣٤٥٦٧٨٩"[Number(d)]);
+
 export const CreateTab: React.FC<CreateTabProps> = ({
   projects,
   activeProject,
+  progress,
   onSelectProject,
   onCreate,
   onOpenInEditor,
@@ -271,6 +276,11 @@ export const CreateTab: React.FC<CreateTabProps> = ({
               </div>
               <p className="text-sm font-semibold text-white tracking-wide">
                 نجهّز الريل…
+              </p>
+              <p className="text-xs text-zinc-300 max-w-sm" dir="rtl">
+                {progress && progress.total > 0 && progress.done > 0
+                  ? `المقطع ${arDigits(Math.min(progress.done, progress.total))} من ${arDigits(progress.total)}`
+                  : "ما زلنا في البداية."}
               </p>
               <p className="text-xs text-zinc-400 max-w-sm">
                 يمكنك إغلاق الصفحة، والعمل يستمر.
