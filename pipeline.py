@@ -218,7 +218,8 @@ def write_ass(
                 if len(wrapped) > cap.max_lines:
                     wrapped = wrapped[: cap.max_lines]
             block_h = int(round(size * 1.30 * max(1, len(wrapped))))
-            top, bottom = y - block_h, y
+            top_band = cap.second_band_ratio > 0
+            top, bottom = (y, y + block_h) if top_band else (y - block_h, y)
             boxes.append(
                 {
                     "shot": sc.get("id"),
@@ -240,19 +241,43 @@ def write_ass(
             needs_scrim = cap.scrim or bright > 0.60 or busy > 0.26
             fade_ms = int(round(cap.fade_ms))
             fsp = 0.0 if item["arabic"] else cap.tracking
+            two_band = cap.second_band_ratio > 0 and len(wrapped) > 1
+            second_word = ""
+            if cap.second_band_ratio > 0:
+                # The measured look puts a single gold word on its own band
+                # under the title. Split it off rather than squeezing it in.
+                words = text.split()
+                if len(words) > 1:
+                    second_word = words[-1]
+                    wrapped = _wrap(" ".join(words[:-1]), font, avail) if fpath else wrapped
+                    if len(wrapped) > cap.max_lines:
+                        wrapped = wrapped[: cap.max_lines]
             x = int(width / 2)
             border_style = 3 if needs_scrim else 1
             bord = max(outline, int(round(size * 0.30))) if needs_scrim else outline
+            anchor = 8 if top_band else 2
             tags = (
-                "{\\an2\\move(%d,%d,%d,%d,0,%d)\\fad(%d,%d)\\fn%s\\fs%d\\fsp%s"
+                "{\\an%d\\move(%d,%d,%d,%d,0,%d)\\fad(%d,%d)\\fn%s\\fs%d\\fsp%s"
                 "\\bord%s\\shad%s\\b%d}"
-                % (x, y + rise, x, y, fade_ms, fade_ms, fade_ms, item["font_name"], size,
+                % (anchor, x, y + rise, x, y, fade_ms, fade_ms, fade_ms, item["font_name"], size,
                    fsp, bord, shadow, border_style)
             )
             body = "\\N".join(wrapped)
             lines.append(
                 f"Dialogue: 0,{_ass_time(start)},{_ass_time(start + dur)},RZ,,0,0,0,,{tags}{body}"
             )
+            if second_word:
+                y2 = int(round(height * cap.second_band_ratio))
+                colour = cap.second_colour or cap.colour
+                tags2 = (
+                    "{\\an8\\move(%d,%d,%d,%d,0,%d)\\fad(%d,%d)\\fn%s\\fs%d\\fsp0"
+                    "\\bord%s\\shad%s\\b1\\c%s}"
+                    % (x, y2 + rise, x, y2, fade_ms, fade_ms, fade_ms, item["font_name"],
+                       size, outline, shadow, colour)
+                )
+                lines.append(
+                    f"Dialogue: 1,{_ass_time(start)},{_ass_time(start + dur)},RZ,,0,0,0,,{tags2}{second_word}"
+                )
 
     verify_caption_boxes(boxes, width, height, cap)
     Path(ass_path).write_text("\n".join(head + lines) + "\n", encoding="utf-8")
@@ -263,7 +288,7 @@ def verify_caption_boxes(boxes: list[dict], width: int, height: int, cap) -> Non
     """Refuse to burn a caption that could collide with the frame or another
     caption: every block must sit inside the safe area, below the subject band,
     above the bottom edge, and no two blocks may share a moment on screen."""
-    top_limit = int(round(height * 0.52))
+    top_limit = int(round(height * getattr(cap, "top_limit_ratio", 0.52)))
     bottom_limit = int(round(height * 0.965))
     prev_end = -1.0
     for b in boxes:
