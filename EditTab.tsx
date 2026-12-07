@@ -107,10 +107,19 @@ export const EditTab: React.FC<EditTabProps> = ({
   // on the timeline; this is where a person sees it. It reports, it does not
   // re-cut, because the reel is his and a check that quietly changed the edit
   // would make the output unexplainable.
-  const duplicatePairs: Array<{ prev: string; next: string; diff: number }> =
-    ((timeline as any).duplicate_pairs || []).filter(Boolean);
+  const duplicatePairs: Array<{
+    prev: string;
+    next: string;
+    prev_index?: number;
+    next_index?: number;
+    diff: number;
+  }> = ((timeline as any).duplicate_pairs || []).filter(Boolean);
 
-  const clipNumber = (id: string) => {
+  // Position first, name second: the pipeline records where the pair sits in the
+  // reel, and a name can repeat while a position cannot. The fallback keeps the
+  // notice honest if it is ever handed an older timeline with names only.
+  const clipNumber = (id: string, position?: number) => {
+    if (typeof position === "number" && position > 0) return arNum(position);
     const at = timeline.scenes.findIndex((sc) => sc.id === id);
     return at >= 0 ? arNum(at + 1) : "";
   };
@@ -237,12 +246,15 @@ export const EditTab: React.FC<EditTabProps> = ({
           {duplicatePairs.length > 0 && (
             <div className="rounded-2xl border border-amber-300/25 bg-amber-300/[0.06] px-3 py-2.5 space-y-1">
               {duplicatePairs.map((pair, i) => {
-                const at = timeline.scenes.findIndex((sc) => sc.id === pair.next);
+                const at =
+                  typeof pair.next_index === "number" && pair.next_index > 0
+                    ? pair.next_index - 1
+                    : timeline.scenes.findIndex((sc) => sc.id === pair.next);
                 const trans =
                   TRANSITION_WORDS[(timeline.scenes[at]?.transition as string) || "fade"] || "انتقال";
                 return (
                   <div key={`${pair.prev}-${pair.next}-${i}`} className="text-[11px] leading-relaxed text-amber-100/90">
-                    المقطعان {clipNumber(pair.prev)} و{clipNumber(pair.next)} متشابهان جدًا، وانتقال «{trans}» بينهما لن يُرى. بدّل أحدهما أو غيّر زاويته.
+                    المقطعان {clipNumber(pair.prev, pair.prev_index)} و{clipNumber(pair.next, pair.next_index)} متشابهان جدًا، وانتقال «{trans}» بينهما لن يُرى. بدّل أحدهما أو غيّر زاويته.
                   </div>
                 );
               })}

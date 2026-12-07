@@ -1511,7 +1511,17 @@ async def render_timeline_project(
                 },
             )
             if _near:
-                duplicate_pairs.append({"prev": _prev, "next": _next, "diff": round(_diff, 4)})
+                # The position travels with the names: a name can be reused or
+                # edited by a person, a position is what the reel actually shows.
+                duplicate_pairs.append(
+                    {
+                        "prev": _prev,
+                        "next": _next,
+                        "prev_index": _i,
+                        "next_index": _i + 1,
+                        "diff": round(_diff, 4),
+                    }
+                )
     timeline["duplicate_pairs"] = duplicate_pairs
 
     await log_fn("stage_assemble", "Stitching cuts & transitions", {})
