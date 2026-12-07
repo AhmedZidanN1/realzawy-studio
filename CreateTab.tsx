@@ -20,7 +20,10 @@ interface CreateTabProps {
     prompt: string,
     duration: number,
     aspect: string,
-    fps: number
+    fps: number,
+    style: string,
+    look: string,
+    lookImage: string
   ) => Promise<void>;
   onOpenInEditor: () => void;
 }
@@ -50,6 +53,11 @@ export const CreateTab: React.FC<CreateTabProps> = ({
   const [aspect, setAspect] = useState("9:16");
   const [fps, setFps] = useState(30);
   const [submitting, setSubmitting] = useState(false);
+  const [styles, setStyles] = useState<any[]>([]);
+  const [style, setStyle] = useState("cinematic");
+  const [look, setLook] = useState("");
+  const [lookImage, setLookImage] = useState("");
+  const [imitating, setImitating] = useState(false);
   const [savedReels, setSavedReels] = useState<any[]>([]);
   const stageRef = useRef<HTMLDivElement | null>(null);
 
@@ -70,6 +78,20 @@ export const CreateTab: React.FC<CreateTabProps> = ({
   useEffect(() => {
     setSavedReels(readManifest());
   }, []);
+
+  useEffect(() => {
+    apiFetch("/api/styles")
+      .then((r) => r.json())
+      .then((d) => setStyles(d.styles || []))
+      .catch(() => setStyles([]));
+  }, []);
+
+  const pickReference = (file?: File | null) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => setLookImage(String(reader.result || ""));
+    reader.readAsDataURL(file);
+  };
 
   useEffect(() => {
     const p = activeProject;
@@ -129,7 +151,7 @@ export const CreateTab: React.FC<CreateTabProps> = ({
     if (!prompt.trim() || submitting) return;
     setSubmitting(true);
     try {
-      await onCreate(prompt.trim(), duration, aspect, fps);
+      await onCreate(prompt.trim(), duration, aspect, fps, style, imitating ? look.trim() : "", imitating ? lookImage : "");
       setPrompt("");
     } finally {
       setSubmitting(false);
@@ -338,7 +360,54 @@ export const CreateTab: React.FC<CreateTabProps> = ({
                   </option>
                 ))}
               </select>
+
+              <select
+                value={style}
+                onChange={(e) => setStyle(e.target.value)}
+                className="bg-zinc-900/90 border border-white/10 rounded-xl px-3 py-1.5 text-xs text-zinc-200 focus:outline-none"
+              >
+                {styles.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                onClick={() => setImitating((v) => !v)}
+                className={`px-3 py-1.5 rounded-xl border text-xs transition ${
+                  imitating
+                    ? "bg-fuchsia-600/20 border-fuchsia-500/40 text-fuchsia-200"
+                    : "bg-zinc-900/90 border-white/10 text-zinc-400 hover:text-zinc-200"
+                }`}
+              >
+                محاكاة لوك
+              </button>
             </div>
+
+            {imitating && (
+              <div className="flex flex-wrap items-center gap-2 mt-2">
+                <input
+                  value={look}
+                  onChange={(e) => setLook(e.target.value)}
+                  placeholder="اوصف اللوك اللي عايزه، مثال: أنمي دافئ بخطوط رقيقة"
+                  className="flex-1 min-w-[220px] bg-zinc-900/90 border border-white/10 rounded-xl px-3 py-1.5 text-xs text-zinc-200 focus:outline-none"
+                />
+                <label className="px-3 py-1.5 rounded-xl bg-zinc-900/90 border border-white/10 text-xs text-zinc-300 cursor-pointer">
+                  صورة مرجعية
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => pickReference(e.target.files?.[0])}
+                  />
+                </label>
+                {lookImage && (
+                  <span className="text-[11px] text-emerald-300">تم اختيار صورة</span>
+                )}
+              </div>
+            )}
 
             <button
               type="submit"
