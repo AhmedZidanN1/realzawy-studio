@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from router import FreeTierRouter
 from pipeline import plan_storyboard, render_timeline_project
 from styles import derive_style, get_style, list_styles, palette_from_image
+import lanes  # noqa: F401  installs the five brand lanes into the style table
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKSPACE = Path(os.getenv("DATA_DIR") or (ROOT / "workspace"))
