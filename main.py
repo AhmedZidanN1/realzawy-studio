@@ -223,20 +223,55 @@ async def init_db():
         await db.commit()
 
 
+def _spawn_worker(project_id: str, prompt: str, cfg: dict, has_scenes: bool):
+    return asyncio.create_task(
+        run_creation_worker(project_id, prompt, cfg, re_render_only=has_scenes)
+    )
+
+
+async def requeue_interrupted(spawn=None) -> list:
+    """Pick up whatever the last process was making when it stopped.
+
+    A render is a job the studio owns, not a request that lives in a browser
+    tab. It is recorded here, it is taken up again when the process comes back,
+    and it says in its own log that it was interrupted, so the clip count
+    starting over is explained rather than looking like the reel restarted for
+    no reason. A reel that already had a plan is re-rendered from that plan
+    instead of being directed again.
+    """
+    spawn = spawn or _spawn_worker
+    resumed = []
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT id, prompt, timeline_json, status FROM projects "
+            "WHERE status IN ('queued', 'running')"
+        ) as cur:
+            rows = await cur.fetchall()
+        for pid, prompt, tjson, was in rows:
+            cfg = json.loads(tjson) if tjson else {}
+            has_scenes = bool(cfg.get("scenes"))
+            await db.execute(
+                "UPDATE projects SET status = 'queued', updated_at = ? WHERE id = ?",
+                (time.time(), pid),
+            )
+            await db.commit()
+            await append_log(
+                pid,
+                "resumed",
+                "استؤنف الريل بعد انقطاع، والعدّ من البداية"
+                if was == "running"
+                else "الريل كان في الانتظار، وبدأ الآن",
+                {"interrupted": was == "running", "had_timeline": has_scenes},
+            )
+            active_tasks[pid] = spawn(pid, prompt, cfg, has_scenes)
+            resumed.append(pid)
+    return resumed
+
+
 @app.on_event("startup")
 async def on_startup():
     await init_db()
-    async with aiosqlite.connect(DB_PATH) as db:
-        async with db.execute(
-            "SELECT id, prompt, timeline_json FROM projects WHERE status IN ('queued', 'running')"
-        ) as cur:
-            rows = await cur.fetchall()
-            for pid, prompt, tjson in rows:
-                cfg = json.loads(tjson) if tjson else {}
-                has_scenes = bool(cfg.get("scenes"))
-                active_tasks[pid] = asyncio.create_task(
-                    run_creation_worker(pid, prompt, cfg, re_render_only=has_scenes)
-                )
+    await requeue_interrupted()
 
 
 async def append_log(project_id: str, event: str, message: str, meta: dict):

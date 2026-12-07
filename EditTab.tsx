@@ -26,7 +26,7 @@ interface EditTabProps {
   initialTimeline: TimelineProject | null;
   updatedAt?: number;
   status?: string;
-  progress?: { done: number; total: number } | null;
+  progress?: { done: number; total: number; resumed?: string } | null;
   onRenderTimeline: (timeline: TimelineProject) => Promise<void>;
 }
 
@@ -102,7 +102,15 @@ export const EditTab: React.FC<EditTabProps> = ({
               ? `المقطع ${arNum(Math.min(progress.done, progress.total))} من ${arNum(progress.total)}`
               : "ما زلنا في البداية."}
           </div>
-          <div className="text-xs text-zinc-500">يمكنك إغلاق الصفحة، والعمل يستمر.</div>
+          {progress && progress.resumed ? (
+            <div className="text-[11px] text-amber-200/80" dir="rtl">
+              {progress.resumed}
+            </div>
+          ) : null}
+          <div className="text-xs text-zinc-500 text-center max-w-sm" dir="rtl">
+            يمكنك إغلاق الصفحة، والعمل يستمر. لو أُعيد تشغيل الخادم في منتصف الريل
+            يبدأ العدّ من جديد، والريل المنتهي محفوظ في درايف.
+          </div>
         </div>
       );
     }

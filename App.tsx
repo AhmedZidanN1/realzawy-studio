@@ -26,15 +26,40 @@ function statusWord(status?: string) {
 
 // The render says which clip it is on. The studio shows that instead of a
 // spinner, because fifteen minutes of a spinner looks the same as a hang.
-function latestProgress(detail: any): { done: number; total: number } | null {
+// A render that came back after the process stopped says so here, so the clip
+// count starting over is explained instead of looking like the reel restarted
+// for no reason. The note is stale once a newer plan has been written.
+function latestProgress(
+  detail: any,
+): { done: number; total: number; resumed: string } | null {
   const logs = Array.isArray(detail?.logs) ? detail.logs : [];
+  let resumed = "";
+  let planned = -1;
+  for (let i = 0; i < logs.length; i += 1) {
+    const ev = logs[i]?.event;
+    if (ev === "plan_start" || ev === "rerender_start") planned = i;
+    if (ev === "resumed" && logs[i]?.meta?.interrupted) {
+      resumed = String(logs[i]?.message || "");
+    }
+  }
+  if (planned >= 0) {
+    let afterPlan = false;
+    for (let i = planned + 1; i < logs.length; i += 1) {
+      if (logs[i]?.event === "resumed") afterPlan = true;
+    }
+    if (!afterPlan) resumed = "";
+  }
   for (let i = logs.length - 1; i >= 0; i -= 1) {
     const meta = logs[i]?.meta || {};
     if (logs[i]?.event === "progress" && meta.total > 0) {
-      return { done: Number(meta.done) || 0, total: Number(meta.total) || 0 };
+      return {
+        done: Number(meta.done) || 0,
+        total: Number(meta.total) || 0,
+        resumed,
+      };
     }
   }
-  return null;
+  return resumed ? { done: 0, total: 0, resumed } : null;
 }
 
 function App() {

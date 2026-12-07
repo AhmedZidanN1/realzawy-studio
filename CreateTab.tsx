@@ -15,7 +15,7 @@ import { SpatialStage3D } from "./SpatialStage3D";
 interface CreateTabProps {
   projects: any[];
   activeProject: any;
-  progress?: { done: number; total: number } | null;
+  progress?: { done: number; total: number; resumed?: string } | null;
   onSelectProject: (id: string) => void;
   onCreate: (
     prompt: string,
@@ -282,8 +282,14 @@ export const CreateTab: React.FC<CreateTabProps> = ({
                   ? `المقطع ${arDigits(Math.min(progress.done, progress.total))} من ${arDigits(progress.total)}`
                   : "ما زلنا في البداية."}
               </p>
+              {progress && progress.resumed ? (
+                <p className="text-[11px] text-amber-200/80 max-w-sm" dir="rtl">
+                  {progress.resumed}
+                </p>
+              ) : null}
               <p className="text-xs text-zinc-400 max-w-sm">
-                يمكنك إغلاق الصفحة، والعمل يستمر.
+                يمكنك إغلاق الصفحة، والعمل يستمر. لو أُعيد تشغيل الخادم في منتصف
+                الريل يبدأ العدّ من جديد، والريل المنتهي محفوظ في درايف.
               </p>
             </div>
           ) : (

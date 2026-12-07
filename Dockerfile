@@ -12,7 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY main.py router.py pipeline.py primitives.py styles.py stylefx.py stylevideo.py caption_spec.json lanes.json lanes.py test_timeline_fields.py ./
+COPY main.py router.py pipeline.py primitives.py styles.py stylefx.py stylevideo.py caption_spec.json lanes.json lanes.py test_timeline_fields.py test_resume.py ./
 COPY --from=ui /ui/dist ./ui/dist
 RUN mkdir -p /usr/share/fonts/truetype/studio && python3 - <<'PYEOF'
 import urllib.request, os
@@ -97,6 +97,13 @@ t.test_carrier_keeps_every_field()
 t.test_carrier_does_not_invent_fields()
 print("project fields survive the render")
 PYEOF
+
+# A render is a job the studio owns, not a request living in a browser tab. If
+# the process stops mid-render, it has to come back to it and say in its own log
+# that it was interrupted. This runs the real re-queue against a throwaway
+# database and fails the build if the status, the log line or the plan carry
+# stops working.
+RUN python3 test_resume.py
 RUN mkdir -p /data && chmod 777 /data
 ENV PORT=7860 DATA_DIR=/data UI_DIST=/app/ui/dist PYTHONUNBUFFERED=1
 EXPOSE 7860
