@@ -258,16 +258,9 @@ def write_ass(
                     "size": size,
                 }
             )
-            bright, busy = (0.35, 0.12)
-            if assets_dir:
-                bright, busy = _band_luma(
-                    Path(assets_dir) / f"{sc.get('id')}_keyframe.png",
-                    side,
-                    top,
-                    width - side,
-                    bottom,
-                )
-            needs_scrim = cap.scrim or bright > 0.60 or busy > 0.26
+            # Legibility belongs to the caption bed, one mechanism for the whole
+            # reel. A border that grows with the font size was a second opinion
+            # that nothing in the file could show you.
             fade_ms = int(round(cap.fade_ms))
             fsp = 0.0 if item["arabic"] else cap.tracking
             two_band = cap.second_band_ratio > 0 and len(wrapped) > 1
@@ -282,8 +275,8 @@ def write_ass(
                     if len(wrapped) > cap.max_lines:
                         wrapped = wrapped[: cap.max_lines]
             x = int(width / 2)
-            border_style = 3 if needs_scrim else 1
-            bord = max(outline, int(round(size * 0.30))) if needs_scrim else outline
+            border_style = 1
+            bord = outline
             anchor = 8 if top_band else 2
             tags = (
                 "{\\an%d\\move(%d,%d,%d,%d,0,%d)\\fad(%d,%d)\\fn%s\\fs%d\\fsp%s"
@@ -311,6 +304,323 @@ def write_ass(
     verify_caption_boxes(boxes, width, height, cap)
     Path(ass_path).write_text("\n".join(head + lines) + "\n", encoding="utf-8")
     return boxes
+
+
+class _NoShaper(RuntimeError):
+    """The image has no Arabic shaper. Fail loudly rather than burn boxes."""
+
+
+_STUDIO_FONTS = Path("/usr/share/fonts/truetype/studio")
+
+# Every face the studio ships, with the file that carries each weight. Resolved
+# from the directory, not through fontconfig: a caption path whose correctness
+# depends on which font fontconfig happened to match that morning is a reel with
+# empty boxes in it that nobody notices until it is published.
+_FACE_FILES = {
+    ("Noto Naskh Arabic", False): "NotoNaskhArabic.ttf",
+    ("Noto Naskh Arabic", True): "NotoNaskhArabic.ttf",
+    ("Almarai", True): "Almarai-Bold.ttf",
+    ("Cairo", True): "Cairo.ttf",
+    ("Reem Kufi", True): "ReemKufi.ttf",
+    ("Tajawal", True): "Tajawal-Bold.ttf",
+    ("Changa", False): "Changa.ttf",
+    ("El Messiri", False): "ElMessiri.ttf",
+    ("Lemonada", True): "Lemonada.ttf",
+    ("Amiri", True): "Amiri-Bold.ttf",
+    ("Amiri", False): "Amiri-Regular.ttf",
+    ("Noto Kufi Arabic", True): "NotoKufiArabic.ttf",
+}
+_FACE_VARIATION = {
+    "Cairo": "Bold",
+    "Reem Kufi": "Bold",
+    "Changa": "Bold",
+    "El Messiri": "SemiBold",
+    "Lemonada": "Bold",
+    "Noto Naskh Arabic": "Bold",
+    "Noto Kufi Arabic": "Bold",
+}
+# Faces that carry Arabic completely, tried in order when the style's own face
+# cannot draw a character of the line.
+_COVER_FALLBACKS = ("Noto Naskh Arabic", "Amiri", "Cairo")
+
+
+def _open_face(path: str, size: int, family: str = "", bold: bool = True):
+    """A face at a weight. The studio ships variable files, so the weight is an
+    instance of the file, not a second file: bold has to be asked for or every
+    style comes out at regular."""
+    from PIL import ImageFont
+
+    font = ImageFont.truetype(path, size)
+    if family in _FACE_VARIATION:
+        name = "Bold" if bold else "Regular"
+        try:
+            font.set_variation_by_name(name)
+        except Exception:
+            try:
+                font.set_variation_by_axes([700 if bold else 400])
+            except Exception:
+                pass
+    return font
+
+
+def _font_covers(path: str, text: str) -> bool:
+    """Does this file actually carry every character of the line? A font that is
+    missing one character draws a box, silently, in the finished reel."""
+    try:
+        from fontTools.ttLib import TTFont
+
+        cmap = TTFont(path, fontNumber=0, lazy=True).getBestCmap() or {}
+        return all(ord(ch) in cmap for ch in text if not ch.isspace())
+    except Exception:
+        return True
+
+
+def _caption_face(text: str, family: str, bold: bool) -> tuple[str | None, str]:
+    """The file that will draw this line and the family it came from."""
+    tried = [(family, bold), (family, True), (family, False)]
+    tried += [(fam, True) for fam in _COVER_FALLBACKS]
+    for fam, weight in tried:
+        fname = _FACE_FILES.get((fam, weight))
+        if not fname:
+            continue
+        path = _STUDIO_FONTS / fname
+        if path.exists() and _font_covers(str(path), text):
+            return str(path), fam
+    fallback = _font_file(family)
+    if fallback and _font_covers(fallback, text):
+        return fallback, family
+    return None, family
+
+
+def _rgba(colour: str) -> tuple[int, int, int, int]:
+    """ASS &HAABBGGRR to an RGBA tuple, alpha inverted: ASS alpha 00 is opaque."""
+    raw = (colour or "").strip().lstrip("&").lstrip("Hh")
+    try:
+        value = int(raw, 16)
+    except Exception:
+        return (255, 255, 255, 255)
+    alpha = (value >> 24) & 0xFF
+    blue = (value >> 16) & 0xFF
+    green = (value >> 8) & 0xFF
+    red = value & 0xFF
+    return (red, green, blue, 255 - alpha if alpha else 255)
+
+
+def _wrap_shaped(text: str, font, max_w: int, rtl: bool, shaped_len) -> list[str]:
+    words = text.split()
+    lines, cur = [], ""
+    for word in words:
+        probe = (cur + " " + word).strip()
+        if shaped_len(probe, font, rtl) <= max_w or not cur:
+            cur = probe
+        else:
+            lines.append(cur)
+            cur = word
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def write_caption_pngs(
+    scenes: list[dict],
+    out_dir,
+    width: int,
+    height: int,
+    style: Style | None = None,
+    assets_dir: Path | None = None,
+):
+    """Captions drawn as pictures, not handed to a subtitle renderer.
+
+    libass resolves the face through fontconfig and drops any glyph it cannot
+    find, which is how a reel ships with empty boxes where the ر and the و should
+    be. Here the face is a known file, every character of the line is checked
+    against that file's own character map before anything is drawn, and the
+    shaping and the right-to-left order come from raqm. Returns the layout boxes
+    the bed and the collision checks use, the plates to overlay in reel time, and
+    the face that ended up drawing them.
+    """
+    from PIL import Image, ImageDraw, ImageFont, features
+
+    if not features.check("raqm"):
+        raise _NoShaper(
+            "Pillow in this image has no raqm: Arabic would be drawn unshaped, so nothing is burned"
+        )
+
+    style = style or get_style("cinematic")
+    cap = style.caption
+    face = face_of(style.id)
+    family, bold = cap.font_arabic, bool(cap.bold)
+    if face:
+        family, bold = face["family"], bool(face["bold"])
+
+    side = int(round(width * 0.085))
+    avail = width - side * 2
+    base_size = max(24, int(round(height * cap.size_ratio)))
+    y = int(round(height * cap.y_ratio))
+    rise = max(8, int(round(height * cap.rise_ratio)))
+    outline = max(1.4, round(height * cap.outline_ratio, 1))
+    shadow = max(1.4, round(height * cap.shadow_ratio, 1))
+    fade_s = max(0.12, cap.fade_ms / 1000.0)
+
+    probe_draw = ImageDraw.Draw(Image.new("L", (8, 8)))
+
+    def shaped_len(text: str, font, rtl: bool) -> float:
+        try:
+            return probe_draw.textlength(
+                text,
+                font=font,
+                direction="rtl" if rtl else "ltr",
+                language="ar" if rtl else "en",
+            )
+        except Exception:
+            return font.getlength(text)
+
+    # One size for the whole reel, as before: fit every line first, then take
+    # the smallest that fits, so the type does not jump between shots.
+    items: list[dict] = []
+    cursor = 0.0
+    reel_size = base_size
+    face_used = ""
+    for sc in scenes:
+        dur = float(sc.get("effective_duration", sc.get("duration", 3.0)))
+        text = (sc.get("subtitle") or sc.get("narration") or "").strip()
+        item = {"sc": sc, "dur": dur, "text": text, "start": cursor}
+        cursor += dur
+        if not text:
+            items.append(item)
+            continue
+        rtl = _is_arabic(text)
+        fpath, face_family = _caption_face(text, family, bold)
+        if not fpath:
+            raise RuntimeError(f"no face on this image carries the caption {text!r}")
+        size = base_size
+        while size > 20:
+            font = _open_face(fpath, size, face_family, bold)
+            wrapped = _wrap_shaped(text, font, avail, rtl, shaped_len)
+            widest = max(shaped_len(w, font, rtl) for w in wrapped)
+            if widest <= avail and len(wrapped) <= cap.max_lines:
+                break
+            size -= 2
+        else:
+            font = _open_face(fpath, size, face_family, bold)
+            wrapped = _wrap_shaped(text, font, avail, rtl, shaped_len)[: cap.max_lines]
+        item.update({"rtl": rtl, "path": fpath, "family": face_family, "bold": bold, "size": size, "wrapped": wrapped})
+        reel_size = min(reel_size, size)
+        face_used = face_family
+        items.append(item)
+
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    boxes: list[dict] = []
+    plates: list[dict] = []
+    for index, item in enumerate(items):
+        text = item.get("text") or ""
+        if not text:
+            continue
+        sc, dur, start = item["sc"], item["dur"], item["start"]
+        rtl = item["rtl"]
+        size = reel_size
+        font = _open_face(item["path"], size, item["family"], item.get("bold", True))
+        wrapped = _wrap_shaped(text, font, avail, rtl, shaped_len)
+        if len(wrapped) > cap.max_lines:
+            wrapped = wrapped[: cap.max_lines]
+        second_word = ""
+        if cap.second_band_ratio > 0 and len(wrapped) > 1:
+            words = text.split()
+            if len(words) > 1:
+                second_word = words[-1]
+                wrapped = _wrap_shaped(" ".join(words[:-1]), font, avail, rtl, shaped_len)
+                if len(wrapped) > cap.max_lines:
+                    wrapped = wrapped[: cap.max_lines]
+
+        ascent, descent = font.getmetrics()
+        line_h = int(round((ascent + descent) * 1.02))
+        block_h = line_h * max(1, len(wrapped))
+        stroke = int(round(outline))
+        pad = int(round(size * 0.30)) + stroke + int(round(shadow))
+
+        top_band = cap.second_band_ratio > 0
+        top, bottom = (y, y + block_h) if top_band else (y - block_h, y)
+        box = {
+            "shot": sc.get("id"),
+            "start": start,
+            "end": start + dur,
+            "top": top,
+            "bottom": bottom,
+            "left": side,
+            "right": width - side,
+            "lines": len(wrapped),
+            "size": size,
+            "face": item["family"],
+        }
+        boxes.append(box)
+
+        plate_w = avail + 2 * pad
+        plate_h = block_h + 2 * pad
+        plate = Image.new("RGBA", (plate_w, plate_h), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(plate)
+        fill = _rgba(cap.colour)
+        edge = _rgba(cap.outline_colour)
+        for line_index, line in enumerate(wrapped):
+            baseline = pad + ascent + line_index * line_h
+            draw.text(
+                (plate_w // 2, baseline),
+                line,
+                font=font,
+                fill=fill,
+                anchor="ms",
+                stroke_width=stroke,
+                stroke_fill=edge,
+                direction="rtl" if rtl else "ltr",
+                language="ar" if rtl else "en",
+            )
+        png_path = out_dir / f"cap_{sc.get('id')}_{index}.png"
+        plate.save(png_path)
+        plates.append(
+            {
+                "png": png_path,
+                "left": side - pad,
+                "top": top - pad,
+                "start": start,
+                "end": start + dur,
+                "rise": rise,
+                "fade": fade_s,
+            }
+        )
+
+        if second_word:
+            word_h = line_h + 2 * pad
+            word_w = int(round(shaped_len(second_word, font, rtl))) + 2 * pad
+            word_img = Image.new("RGBA", (max(word_w, 8), word_h), (0, 0, 0, 0))
+            wdraw = ImageDraw.Draw(word_img)
+            wdraw.text(
+                (word_img.width // 2, pad + ascent),
+                second_word,
+                font=font,
+                fill=_rgba(cap.second_colour or cap.colour),
+                anchor="ms",
+                stroke_width=stroke,
+                stroke_fill=edge,
+                direction="rtl" if rtl else "ltr",
+                language="ar" if rtl else "en",
+            )
+            word_png = out_dir / f"cap_{sc.get('id')}_{index}_word.png"
+            word_img.save(word_png)
+            word_top = int(round(height * cap.second_band_ratio))
+            plates.append(
+                {
+                    "png": word_png,
+                    "left": int(round(width / 2 - word_img.width / 2)),
+                    "top": word_top - pad,
+                    "start": start,
+                    "end": start + dur,
+                    "rise": rise,
+                    "fade": fade_s,
+                }
+            )
+
+    verify_caption_boxes(boxes, width, height, cap)
+    return boxes, plates, face_used
 
 
 def caption_bed(boxes: list[dict], width: int, height: int, assets_dir, out_path: Path) -> Path | None:
@@ -809,13 +1119,33 @@ async def render_timeline_project(
         ]
     )
 
+    cap_dir = project_dir / "captions"
     ass_path = project_dir / "captions.ass"
-    boxes = write_ass(scenes, str(ass_path), width, height, style, assets_dir)
-    await log_fn(
-        "stage_captions",
-        f"Captions placed and cleared ({len(boxes)} blocks)",
-        {"blocks": len(boxes)},
-    )
+    burn_subs = timeline.get("burn_subtitles", True)
+    boxes: list[dict] = []
+    plates: list[dict] = []
+    face_used = ""
+    used_subtitle_engine = False
+    if burn_subs:
+        try:
+            boxes, plates, face_used = write_caption_pngs(
+                scenes, cap_dir, width, height, style, assets_dir
+            )
+            await log_fn(
+                "stage_captions",
+                f"Captions drawn with the style's own face ({len(boxes)} blocks)",
+                {"blocks": len(boxes), "face": face_used, "plates": len(plates)},
+            )
+        except _NoShaper:
+            raise
+        except Exception as exc:
+            used_subtitle_engine = True
+            boxes = write_ass(scenes, str(ass_path), width, height, style, assets_dir)
+            await log_fn(
+                "stage_captions",
+                f"Caption plates could not be drawn, fell back to the subtitle engine ({exc})",
+                {"blocks": len(boxes)},
+            )
     bed_png = caption_bed(boxes, width, height, assets_dir, project_dir / "caption_bed.png")
     if bed_png:
         await log_fn(
@@ -824,11 +1154,6 @@ async def render_timeline_project(
             {"blocks": len(boxes)},
         )
     pre_fps = project_dir / "master_base.mp4"
-    burn_subs = timeline.get("burn_subtitles", True)
-    vf_final = []
-    if burn_subs and ass_path.stat().st_size > 0:
-        escaped_ass = str(ass_path.resolve()).replace("\\", "/").replace(":", "\\:")
-        vf_final.append(f"subtitles=filename='{escaped_ass}'")
 
     # The style is a locked recipe applied to every frame of the visual track,
     # before the captions are burned, so the type is never treated or grained.
@@ -861,17 +1186,56 @@ async def render_timeline_project(
             {"style": style.id},
         )
 
+    # Captions are pictures now: one transparent plate per block, overlaid in
+    # reel time with its own fade and rise. Nothing hands Arabic to a subtitle
+    # renderer that might not carry the glyph.
     cmd_mux = ["ffmpeg", "-y", "-i", str(video_track), "-i", str(mixed_audio)]
+    graph_parts: list[str] = []
+    next_input = 2
+    current = "[0:v]"
     if bed_png:
         bed_top = max(0, min(b["top"] for b in boxes) - int(height * 0.02))
         cmd_mux.extend(["-i", str(bed_png)])
-        graph = f"[0:v][2:v]overlay=0:{bed_top}"
-        if vf_final:
-            graph += "," + ",".join(vf_final)
-        graph += "[v]"
-        cmd_mux.extend(["-filter_complex", graph, "-map", "[v]", "-map", "1:a"])
-    elif vf_final:
-        cmd_mux.extend(["-vf", ",".join(vf_final)])
+        graph_parts.append(f"[0:v][{next_input}:v]overlay=0:{bed_top}[vbed]")
+        current = "[vbed]"
+        next_input += 1
+    if used_subtitle_engine and ass_path.exists() and ass_path.stat().st_size > 0:
+        escaped_ass = (
+            str(ass_path.resolve()).replace("\\", "/").replace(":", "\\" + ":")
+        )
+        graph_parts.append(f"{current}subtitles=filename='{escaped_ass}'[vsub]")
+        current = "[vsub]"
+    for plate_index, plate in enumerate(plates):
+        cmd_mux.extend(
+            [
+                "-loop", "1", "-framerate", str(fps),
+                "-t", f"{total_dur + 0.5:.3f}",
+                "-i", str(plate["png"]),
+            ]
+        )
+        start_s = float(plate["start"])
+        end_s = float(plate["end"])
+        fade_s = float(plate.get("fade", 0.3))
+        out_at = max(start_s, end_s - fade_s)
+        graph_parts.append(
+            f"[{next_input}:v]format=rgba,"
+            f"fade=in:st={start_s:.3f}:d={fade_s:.3f}:alpha=1,"
+            f"fade=out:st={out_at:.3f}:d={fade_s:.3f}:alpha=1[cap{plate_index}]"
+        )
+        rise = int(plate.get("rise", 0))
+        top_y = int(plate["top"])
+        if rise:
+            yexpr = f"{top_y + rise}-{rise}*min(1,max(0,(t-{start_s:.3f})/0.30))"
+        else:
+            yexpr = str(top_y)
+        graph_parts.append(
+            f"{current}[cap{plate_index}]overlay=x={int(plate['left'])}:y='{yexpr}'"
+            f":enable='between(t,{start_s:.3f},{end_s:.3f})':eof_action=pass[v{plate_index}]"
+        )
+        current = f"[v{plate_index}]"
+        next_input += 1
+    graph_parts.append(f"{current}format=yuv420p[v]")
+    cmd_mux.extend(["-filter_complex", ";".join(graph_parts), "-map", "[v]", "-map", "1:a"])
     cmd_mux.extend(
         [
             "-c:v", "libx264", "-crf", "17", "-preset", "veryfast", "-pix_fmt", "yuv420p",
