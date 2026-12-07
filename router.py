@@ -78,13 +78,13 @@ class FreeTierRouter:
                 "https://api.openverse.org/v1/images/", "", "cc0-photo-search"
             ),
             ProviderEndpoint(
-                "hf-flux-schnell", "image", "free", 1,
-                "https://router.huggingface.co/hf-inference/v1/images/generations",
+                "hf-flux-schnell", "image", "free", 2,
+                "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell",
                 "HF_TOKEN", "black-forest-labs/FLUX.1-schnell"
             ),
             ProviderEndpoint(
-                "hf-sdxl-base", "image", "free", 2,
-                "https://router.huggingface.co/hf-inference/v1/images/generations",
+                "hf-sdxl-base", "image", "free", 1,
+                "https://router.huggingface.co/hf-inference/models/stabilityai/stable-diffusion-xl-base-1.0",
                 "HF_TOKEN", "stabilityai/stable-diffusion-xl-base-1.0"
             ),
             ProviderEndpoint(
