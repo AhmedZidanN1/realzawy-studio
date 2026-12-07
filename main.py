@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from router import FreeTierRouter
 from pipeline import plan_storyboard, render_timeline_project
+from styles import derive_style, get_style, list_styles, palette_from_image
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKSPACE = Path(os.getenv("DATA_DIR") or (ROOT / "workspace"))
@@ -67,6 +68,9 @@ class CreateJobRequest(BaseModel):
     duration: int = 15
     aspect: str = "9:16"
     fps: int = 30
+    style: str = "cinematic"
+    look: str = ""          # imitation mode: a described look, in the user's words
+    look_image: str = ""    # imitation mode: a reference frame, base64 data URL
 
 
 class UpdateTimelineRequest(BaseModel):
@@ -156,12 +160,29 @@ async def run_creation_worker(
             await log_fn("rerender_start", "Re-rendering edited timeline on server", {})
         else:
             await log_fn("plan_start", f"Directing concept: {prompt[:80]}", {})
+            style = get_style(str(config.get("style") or "cinematic"))
+            if config.get("look"):
+                await log_fn("stage_style", f"Deriving a look from the reference: {str(config['look'])[:60]}", {})
+                style = derive_style(str(config["look"]))
+            elif config.get("look_image"):
+                try:
+                    import base64 as _b64
+
+                    raw = str(config["look_image"]).split(",", 1)[-1]
+                    ref = pdir / "reference.png"
+                    ref.write_bytes(_b64.b64decode(raw))
+                    style = derive_style("reference frame", palette_from_image(str(ref)))
+                    await log_fn("stage_style", "Deriving a look from the reference frame", {})
+                except Exception as exc:
+                    await log_fn("stage_style", f"Reference frame unreadable ({exc}); using the chosen style", {})
+            await log_fn("stage_style", f"Look locked for every scene: {style.label}", {})
             timeline = await plan_storyboard(
                 router,
                 prompt,
                 int(config.get("duration", 15)),
                 config.get("aspect", "9:16"),
                 log_fn,
+                style,
             )
             timeline["fps"] = int(config.get("fps", 30))
 
@@ -227,6 +248,11 @@ async def health():
     }
 
 
+@app.get("/api/styles")
+async def styles_index():
+    return {"styles": list_styles(), "default": "cinematic"}
+
+
 @app.get("/api/providers")
 async def providers():
     return {"providers": router.snapshot()}
@@ -236,7 +262,14 @@ async def providers():
 async def create_project(req: CreateJobRequest):
     pid = uuid.uuid4().hex[:12]
     now = time.time()
-    cfg = {"duration": req.duration, "aspect": req.aspect, "fps": req.fps}
+    cfg = {
+        "duration": req.duration,
+        "aspect": req.aspect,
+        "fps": req.fps,
+        "style": req.style or "cinematic",
+        "look": req.look or "",
+        "look_image": req.look_image or "",
+    }
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
             "INSERT INTO projects (id, prompt, status, created_at, updated_at, timeline_json) VALUES (?, ?, 'queued', ?, ?, ?)",
