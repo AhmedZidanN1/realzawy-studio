@@ -30,6 +30,29 @@ class Caption:
     top_limit_ratio: float = 0.52    # captions may not climb above this
 
 
+# The caption band, measured once from the reference frame (1080x1920) rather
+# than chosen per style: the glyph bottom sits at 0.805 of the frame height, the
+# type is 0.0255 of the height (49px at 1920), one line is shown whole, there is
+# no stroke, and a black shadow at 50% sits behind the type with a 12px blur and
+# a +3px offset. Fades are 9 frames in and 8 out. The pixel values scale with the
+# frame height, so 1080x1920 and any other size land on the same band.
+CAPTION_SPEC = {
+    "size_ratio": 0.0255,
+    "ink_bottom_ratio": 0.805,
+    "shadow_blur_px": 12.0,
+    "shadow_offset_px": 3.0,
+    "shadow_alpha": 0.5,
+    "fade_in_frames": 9,
+    "fade_out_frames": 8,
+    "lines": 1,
+}
+
+
+def caption_spec() -> dict:
+    """A copy, so a caller can scale the numbers without editing the studio."""
+    return dict(CAPTION_SPEC)
+
+
 @dataclass(frozen=True)
 class Style:
     id: str
