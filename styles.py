@@ -240,27 +240,37 @@ STYLES: tuple[Style, ...] = (
     Style(
         id="biscouta",
         label="ستايل بسكوتة",
-        prompt_pattern="{subject}, ornate devotional illustration, warm gold and deep green palette, "
-        "rich fabric texture, soft glow, symmetrical composition, reverent atmosphere, "
-        "fine ornamental detail",
-        negative="no text, no lettering, no watermark, no logo, no modern objects, no harsh contrast",
+        # Measured off the source page itself, not described from memory:
+        # https://www.facebook.com/share/r/1EKuF9pTXM/ (28.03s, 1080x1920,
+        # 30fps, 841 frames, sampled at 2fps, medians of five spread frames).
+        # Geometry as fractions of frame height: header rule band 7.3-9.4%,
+        # title line one top 11.9% with 3.1% cap height at 40% width, title
+        # line two 15.8-17.5%, floor band from 75.6%, figure head to feet
+        # 46.5-70.4% standing on the floor, handle 86.4-89.9%.
+        prompt_pattern="{subject}, flat 2D vector illustration, near-black warm brown background, "
+        "one white stick figure with a round head and stick limbs and a small red heart on its chest, "
+        "one symbolic object with a warm radial glow behind it, flat ochre floor band across the "
+        "bottom quarter, thin gold accents, flat fills, no gradients except the radial glow, "
+        "no texture, no faces, no fingers, generous empty space in the upper half",
+        negative="no text, no lettering, no watermark, no logo, no photographs, no 3D, no faces, "
+        "no fingers, no gradients except the radial glow, no texture, no modern objects",
         motions=("push_in", "pull_out", "pan_right"),
         transitions=("none", "fade", "dissolve"),
         caption=Caption(
             font_arabic="Noto Naskh Arabic",
             font_latin="DejaVu Sans",
-            size_ratio=0.050,
-            colour="&H006AD1E8",
-            outline_colour="&H6E141A12",
+            size_ratio=0.038,
+            colour="&H0072A2BE",
+            outline_colour="&H6E0D141D",
             outline_ratio=0.0022,
             shadow_ratio=0.0032,
-            y_ratio=0.825,
+            y_ratio=0.800,
             fade_ms=600,
             rise_ratio=0.010,
             tracking=1.0,
         ),
-        never="no comedy styling, no casual modern look",
-        palette=("#0F1B14", "#E8C46A", "#2F5B45"),
+        never="no comedy styling, no casual modern look, no faces, no fingers",
+        palette=("#1D140D", "#7D5B3B", "#BEA272", "#B34933", "#EFF2F7"),
     ),
 )
 
