@@ -448,7 +448,16 @@ def _frame_contrast(frame_png, box: dict, plate_png: str, inset_x: int = 0, inse
 
     frame = np.asarray(Image.open(frame_png).convert("RGB")).astype(float)
     plate = np.asarray(Image.open(plate_png).convert("RGBA"))[:, :, 3]
-    glyph = plate > 200
+    # The plate carries its own padding, so its ink is cropped to its alpha box
+    # before it is laid on the frame: the box records where the ink sits on the
+    # frame, not where the image starts. Without this the mask lands on the
+    # background and every block reads about 1:1, which is how this was found.
+    _ink = plate > 200
+    _rows = np.where(_ink.any(axis=1))[0]
+    _cols = np.where(_ink.any(axis=0))[0]
+    if not len(_rows) or not len(_cols):
+        return {"ratio": 0.0, "glyph": 0.0, "bg": 0.0, "core_px": 0}
+    glyph = _ink[_rows.min():_rows.max() + 1, _cols.min():_cols.max() + 1]
     top, left = int(box["top"]), int(box["left"])
     h, w = glyph.shape
     h = min(h, frame.shape[0] - top)
