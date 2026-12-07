@@ -5,7 +5,7 @@ import shutil
 import httpx
 from pathlib import Path
 from router import FreeTierRouter
-from styles import Style, build_visual_prompt, get_style
+from styles import Style, build_visual_prompt, face_of, get_style
 from stylefx import has_treatment, stylize
 from primitives import (
     english_visual_prompt,
@@ -143,6 +143,17 @@ def write_ass(
     too bright or too busy to read against."""
     style = style or get_style("cinematic")
     cap = style.caption
+    # The style's own display face and weight decide the type, not a shared one.
+    face = face_of(style.id)
+    if face:
+        from dataclasses import replace as _replace
+
+        cap = _replace(
+            cap,
+            font_arabic=face["family"],
+            font_latin=face["family"],
+            bold=bool(face["bold"]),
+        )
     side = int(round(width * 0.085))
     avail = width - side * 2
     base_size = max(24, int(round(height * cap.size_ratio)))
@@ -221,7 +232,17 @@ def write_ass(
                 wrapped = _wrap(text, font, avail)
                 if len(wrapped) > cap.max_lines:
                     wrapped = wrapped[: cap.max_lines]
-            block_h = int(round(size * 1.30 * max(1, len(wrapped))))
+            line_ratio = 1.30
+            if fpath:
+                try:
+                    from PIL import ImageFont
+
+                    asc, desc = ImageFont.truetype(fpath, size).getmetrics()
+                    if asc + desc:
+                        line_ratio = (asc + desc) / float(size)
+                except Exception:
+                    pass
+            block_h = int(round(size * line_ratio * max(1, len(wrapped))))
             top_band = cap.second_band_ratio > 0
             top, bottom = (y, y + block_h) if top_band else (y - block_h, y)
             boxes.append(
