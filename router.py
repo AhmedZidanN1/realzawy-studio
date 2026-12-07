@@ -17,13 +17,26 @@ class ProviderEndpoint:
     failures: int = 0
     ok_count: int = 0
     last_error: str = ""
+    last_ok_at: float = 0.0
+    last_fail_at: float = 0.0
 
     def is_available(self) -> bool:
         if time.time() < self.cooldown_until:
             return False
         if self.tier != "local" and self.api_key_env and not os.getenv(self.api_key_env):
             return False
+        # A key that is set is not a provider. If the last real call failed, this
+        # endpoint is not available, whatever the environment says.
+        if self.last_fail_at and self.last_fail_at > self.last_ok_at:
+            return False
         return True
+
+    def state(self) -> str:
+        if self.last_ok_at and self.last_ok_at >= self.last_fail_at:
+            return "verified"
+        if self.last_fail_at:
+            return "failed"
+        return "unverified"
 
     def public_state(self) -> dict:
         return {
@@ -34,6 +47,8 @@ class ProviderEndpoint:
             "cooling_down_for": max(0.0, round(self.cooldown_until - time.time(), 1)),
             "failures": self.failures,
             "successes": self.ok_count,
+            "state": self.state(),
+            "last_ok_at": self.last_ok_at or None,
             "last_error": self.last_error,
         }
 
@@ -164,6 +179,7 @@ class FreeTierRouter:
                 result = await runner(ep)
                 ep.failures = max(0, ep.failures - 1)
                 ep.ok_count += 1
+                ep.last_ok_at = time.time()
                 await log_fn(
                     "route_ok",
                     f"[{modality.upper()}] Succeeded with {ep.name}",
@@ -173,7 +189,8 @@ class FreeTierRouter:
             except Exception as exc:
                 last_err = exc
                 ep.failures += 1
-                ep.last_error = str(exc)[:240]
+                ep.last_fail_at = time.time()
+                ep.last_error = str(exc)[:400]
                 ep.cooldown_until = time.time() + min(120, 8 * (2 ** min(ep.failures, 4)))
                 await log_fn(
                     "route_failover",
