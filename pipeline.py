@@ -1142,9 +1142,27 @@ async def plan_storyboard(
     aspect: str,
     log_fn,
     style: Style | None = None,
+    shots: int = 0,
 ) -> dict:
     style = style or get_style("cinematic")
-    n_scenes = max(3, min(8, round(target_seconds / 4.5)))
+    # The shot count is the person's call. A short reel asked for as two shots is
+    # two shots, not three: being handed a different reel than the one asked for
+    # reads as the studio not listening, and it is invisible in a proof render.
+    if shots and int(shots) > 0:
+        asked = int(shots)
+        n_scenes = max(2, min(8, asked))
+        if n_scenes != asked:
+            await log_fn(
+                "stage_shots",
+                "Asked for %d shots; this reel can carry %d" % (asked, n_scenes),
+                {"asked": asked, "made": n_scenes},
+            )
+    else:
+        n_scenes = max(3, min(8, round(target_seconds / 4.5)))
+        # Under nine seconds the floor of three squeezes the shots shorter than
+        # the type needs; two shots carry a short reel honestly.
+        if target_seconds < 9:
+            n_scenes = min(n_scenes, max(2, round(target_seconds / 4.5)))
     per_dur = round(target_seconds / n_scenes, 2)
 
     async def _call_llm(ep):

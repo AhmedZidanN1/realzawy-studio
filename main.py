@@ -72,6 +72,8 @@ class CreateJobRequest(BaseModel):
     style: str = "cinematic"
     look: str = ""          # imitation mode: a described look, in the user's words
     look_image: str = ""    # imitation mode: a reference frame, base64 data URL
+    shots: int = 0          # 0 = let the studio choose; otherwise the count he asked for
+    proof: bool = False     # a test reel of ours, never filed in his Drive
 
 
 class DurableRecordRequest(BaseModel):
@@ -267,6 +269,7 @@ async def run_creation_worker(
                 config.get("aspect", "9:16"),
                 log_fn,
                 style,
+                int(config.get("shots", 0) or 0),
             )
             timeline["fps"] = int(config.get("fps", 30))
 
@@ -562,6 +565,11 @@ async def create_project(req: CreateJobRequest):
         "style": req.style or "cinematic",
         "look": req.look or "",
         "look_image": req.look_image or "",
+        "shots": int(req.shots or 0),
+        # The reel carries what it is from the moment it exists. A proof is a
+        # property of the project, not a list somebody has to remember to update:
+        # the day that list is forgotten is the day a test lands in his Drive.
+        "proof": bool(req.proof),
     }
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
