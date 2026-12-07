@@ -76,6 +76,36 @@ class CreateJobRequest(BaseModel):
     proof: bool = False     # a test reel of ours, never filed in his Drive
 
 
+# Everything a project is, apart from its pictures. A stage that rebuilds the
+# timeline discards the old object, so each of these has to be put back on the
+# finished reel or it exists only between creation and the first render. The
+# test alongside this file fails if a new request field is added without being
+# carried here, which is how this class of defect gets caught without a render.
+PROJECT_FIELDS = (
+    "duration",
+    "aspect",
+    "fps",
+    "style",
+    "look",
+    "look_image",
+    "shots",
+    "proof",
+)
+
+
+def _carry_project_fields(timeline: dict, config: dict) -> dict:
+    """Put the project's own fields back on the timeline a render rebuilt."""
+    if not isinstance(timeline, dict):
+        return timeline
+    for field in PROJECT_FIELDS:
+        if field in config and config[field] not in (None, ""):
+            timeline[field] = config[field]
+        elif field in config and field == "proof":
+            timeline[field] = bool(config[field])
+    timeline["proof"] = bool(config.get("proof") or timeline.get("proof"))
+    return timeline
+
+
 class DurableRecordRequest(BaseModel):
     """The durable copy of a passing master: where it lives and what it is.
 
@@ -281,9 +311,7 @@ async def run_creation_worker(
         # rather than to the frames are put back on it here. Without this a proof
         # is indistinguishable from his work to anything reading the finished reel,
         # which is how a test ends up filed in his Drive.
-        final_timeline["proof"] = bool(config.get("proof") or final_timeline.get("proof"))
-        if int(config.get("shots") or 0) > 0:
-            final_timeline["shots"] = int(config.get("shots"))
+        final_timeline = _carry_project_fields(final_timeline, config)
         _gate = final_timeline.get("caption_gate") or {}
         _size = final_timeline.get("caption_size_pair") or {}
         _closed = final_timeline.get("caption_gate_ok")
