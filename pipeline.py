@@ -424,7 +424,14 @@ def _plate_mask_ink(png_path) -> int:
         import numpy as np
         from PIL import Image
 
-        a = np.asarray(Image.open(png_path).convert("RGBA"))[:, :, 3]
+        from pathlib import Path as _P
+
+        _p = _P(str(png_path))
+        _fill = _p.with_name(_p.stem + "_fill.png")
+        if _fill.exists():
+            a = np.asarray(Image.open(_fill).convert("L"))
+        else:
+            a = np.asarray(Image.open(png_path).convert("RGBA"))[:, :, 3]
         rows = np.where((a > 200).sum(axis=1) > 0)[0]
         return int(rows.max() - rows.min() + 1) if len(rows) else 0
     except Exception:
@@ -447,7 +454,14 @@ def _frame_contrast(frame_png, box: dict, plate_png: str, inset_x: int = 0, inse
     from PIL import Image
 
     frame = np.asarray(Image.open(frame_png).convert("RGB")).astype(float)
-    plate = np.asarray(Image.open(plate_png).convert("RGBA"))[:, :, 3]
+    # The type's fill is the ink; the outline around it is not. The fill has its
+    # own mask saved beside the plate, and measuring the outline instead would
+    # grade the object the eye does not read as the letter.
+    _fill_png = Path(str(plate_png)).with_name(Path(str(plate_png)).stem + "_fill.png")
+    if _fill_png.exists():
+        plate = np.asarray(Image.open(_fill_png).convert("L"))
+    else:
+        plate = np.asarray(Image.open(plate_png).convert("RGBA"))[:, :, 3]
     # The plate carries its own padding, so its ink is cropped to its alpha box
     # before it is laid on the frame: the box records where the ink sits on the
     # frame, not where the image starts. Without this the mask lands on the
@@ -517,7 +531,7 @@ def _scrim_plate(out_png, box: dict, width: int, height: int, alpha: float) -> d
     the reference reel uses, not a drop shadow."""
     from PIL import Image, ImageDraw, ImageFilter
 
-    pad_x, pad_y, feather = 14, 8, 7
+    pad_x, pad_y, feather = 18, 10, 12
     left = max(0, int(box["left"]) - pad_x)
     top = max(0, int(box["top"]) - pad_y)
     right = min(width, int(box["right"]) + pad_x)
@@ -639,7 +653,7 @@ def write_caption_pngs(
     lands on the band line. Returns the layout boxes the bed and the collision
     checks use, the plates to overlay in reel time, and the face that drew them.
     """
-    from PIL import Image, ImageDraw, ImageFilter, ImageFont, features
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, features
 
     if not features.check("raqm"):
         raise _NoShaper(
@@ -724,11 +738,33 @@ def write_caption_pngs(
         ink = mask.getbbox()
         if not ink:
             raise RuntimeError(f"caption {tag} drew nothing")
-        # The shadow is the same glyph mask, pushed down and right by the offset,
-        # blurred by the blur radius and laid at half strength. No stroke: an
-        # outline thickens the letterform, the shadow only separates it.
+        # The edge: an outline plus the tight shadow. The outline is what
+        # separates the type from a bright sky, where a scrim that stays soft
+        # cannot reach the floor. It is drawn into its own mask so the fill
+        # keeps its own mask, because the fill is what the contrast gate
+        # measures; an outline is not ink, it is what the ink sits inside.
+        edge_w = max(1, int(round(target_ink * 0.06)))
+        edge_mask = Image.new("L", (canvas_w, canvas_h), 0)
+        ed = ImageDraw.Draw(edge_mask)
+        try:
+            ed.text(
+                at,
+                line,
+                font=font,
+                fill=255,
+                anchor="ls",
+                direction="rtl" if rtl else "ltr",
+                language="ar" if rtl else "en",
+                stroke_width=edge_w,
+                stroke_fill=255,
+            )
+        except Exception:
+            ed.text(at, line, font=font, fill=255, anchor="ls", stroke_width=edge_w, stroke_fill=255)
+        edge_ring = ImageChops.subtract(edge_mask, mask)
+        # The shadow is the edged mask, pushed down and right by the offset,
+        # blurred by the blur radius and laid at half strength.
         shadow_mask = Image.new("L", (canvas_w, canvas_h), 0)
-        shadow_mask.paste(mask, (offset, offset))
+        shadow_mask.paste(edge_mask, (offset, offset))
         shadow_mask = shadow_mask.filter(ImageFilter.GaussianBlur(blur))
         # The shadow separates the type from the frame, so its polarity follows
         # the type: black behind light type, white behind dark type. The
@@ -738,13 +774,20 @@ def write_caption_pngs(
         _shade = 255 if _type_luma < 128 else 0
         shadow = Image.new("RGBA", (canvas_w, canvas_h), (_shade, _shade, _shade, 0))
         shadow.putalpha(shadow_mask.point(lambda v: int(round(v * shadow_alpha))))
+        edge = Image.new("RGBA", (canvas_w, canvas_h), (_shade, _shade, _shade, 255))
+        edge.putalpha(edge_ring)
         paint = Image.new("RGBA", (canvas_w, canvas_h), (r, g, bl, 255))
         paint.putalpha(mask)
-        plate = Image.alpha_composite(shadow, paint)
+        plate = Image.alpha_composite(Image.alpha_composite(shadow, edge), paint)
         png_path = out_dir / f"cap_{tag}.png"
         plate.save(png_path)
+        # The fill alone, saved beside the plate: the gate measures the type's
+        # fill against the frame, never the outline that surrounds it.
+        fill_path = out_dir / f"cap_{tag}_fill.png"
+        mask.save(fill_path)
         return {
             "png": png_path,
+            "fill": fill_path,
             "w": canvas_w,
             "h": canvas_h,
             "ink_top": ink[1],
@@ -1578,7 +1621,9 @@ async def render_timeline_project(
             _after = _before
             _alpha = 0.0
             if _before["ratio"] < 4.5:
-                for _a in [x / 100.0 for x in range(10, 90, 5)]:
+                # A small, light ladder: the edge does the separating now, so the
+                # scrim stays soft and never becomes the plate that was rejected.
+                for _a in [0.30, 0.40, 0.50, 0.60, 0.70]:
                     _scrim = _scrim_plate(project_dir / ("scrim_%02d.png" % _bi), _box, width, height, _a)
                     _composite = project_dir / ("contrast_%02d_scrim.png" % _bi)
                     await run_cmd(
