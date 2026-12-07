@@ -12,7 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY main.py router.py pipeline.py primitives.py ./
+COPY main.py router.py pipeline.py primitives.py styles.py ./
 COPY --from=ui /ui/dist ./ui/dist
 RUN mkdir -p /data && chmod 777 /data
 ENV PORT=7860 DATA_DIR=/data UI_DIST=/app/ui/dist PYTHONUNBUFFERED=1
