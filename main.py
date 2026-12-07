@@ -264,20 +264,28 @@ async def caption_reference(style: str = "cinematic", height: int = 1920, width:
             if part.strip()
         ]
     out = Path(tempfile.mkdtemp(prefix="caption-reference-"))
-    if path == "fallback":
-        # The same call the render makes when the plate draw raises, reached on
-        # purpose so the fallback is exercised rather than trusted.
-        boxes, _plates, face = (
-            await asyncio.to_thread(
-                write_ass, scenes, str(out / "reference.ass"), width, height, get_style(style), out
-            ),
-            [],
-            "subtitle-engine",
-        )
-    else:
-        boxes, _plates, face = await asyncio.to_thread(
+    async def _draw():
+        if path == "fallback":
+            # The same call the render makes when the plate draw raises, reached
+            # on purpose so the fallback is exercised rather than trusted.
+            return (
+                await asyncio.to_thread(
+                    write_ass, scenes, str(out / "reference.ass"), width, height, get_style(style), out
+                ),
+                [],
+                "subtitle-engine",
+            )
+        return await asyncio.to_thread(
             write_caption_pngs, scenes, out, width, height, get_style(style), out, 30
         )
+
+    # A caption that will not fit is refused with its own sentence, not with a
+    # bare 500 whose reason is only in the log: whoever is looking at the screen
+    # has to be able to read why.
+    try:
+        boxes, _plates, face = await _draw()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
     if not boxes:
         raise HTTPException(status_code=500, detail="no caption block was drawn")
     return {
@@ -292,6 +300,21 @@ async def caption_reference(style: str = "cinematic", height: int = 1920, width:
         "size": boxes[0].get("reel_size") or boxes[0].get("size"),
         "median_ink": boxes[0].get("median_ink"),
         "ink_bottom_ratio": round(boxes[0]["bottom"] / float(height), 4),
+        # Every scene's block, so a reel whose lines differ in length shows one
+        # size for all of them and the pieces each line needed. A caption that
+        # changed size between shots shows up here before it shows up on screen.
+        "boxes": [
+            {
+                "shot": b.get("shot"),
+                "lines": b.get("lines"),
+                "size": b.get("size") or b.get("reel_size"),
+                "top_ratio": round(b["top"] / float(height), 4),
+                "bottom_ratio": round(b["bottom"] / float(height), 4),
+                "left": b.get("left"),
+                "right": b.get("right"),
+            }
+            for b in boxes
+        ],
         "plate_png_b64": _b64_plate(_plates),
     }
 
