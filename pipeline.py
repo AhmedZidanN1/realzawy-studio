@@ -5,7 +5,7 @@ import shutil
 import httpx
 from pathlib import Path
 from router import FreeTierRouter
-from styles import Style, build_visual_prompt, face_of, get_style
+from styles import Style, build_visual_prompt, caption_spec, face_of, get_style
 from stylefx import has_treatment, stylize
 from primitives import (
     english_visual_prompt,
@@ -428,6 +428,7 @@ def write_caption_pngs(
     height: int,
     style: Style | None = None,
     assets_dir: Path | None = None,
+    fps: int = 30,
 ):
     """Captions drawn as pictures, not handed to a subtitle renderer.
 
@@ -435,11 +436,17 @@ def write_caption_pngs(
     find, which is how a reel ships with empty boxes where the ر and the و should
     be. Here the face is a known file, every character of the line is checked
     against that file's own character map before anything is drawn, and the
-    shaping and the right-to-left order come from raqm. Returns the layout boxes
-    the bed and the collision checks use, the plates to overlay in reel time, and
-    the face that ended up drawing them.
+    shaping and the right-to-left order come from raqm.
+
+    The geometry is one measured band for the whole studio, not a per-style
+    guess: the glyph bottom sits at 0.805 of the frame height, the type is 0.0255
+    of the height (49px at 1920), one line shown whole, no stroke, and a black
+    shadow at 50% behind it with a 12px blur and a 3px offset. The plate is drawn
+    first, its ink measured, and the overlay is placed so that measured ink bottom
+    lands on the band line. Returns the layout boxes the bed and the collision
+    checks use, the plates to overlay in reel time, and the face that drew them.
     """
-    from PIL import Image, ImageDraw, ImageFont, features
+    from PIL import Image, ImageDraw, ImageFilter, ImageFont, features
 
     if not features.check("raqm"):
         raise _NoShaper(
@@ -453,14 +460,16 @@ def write_caption_pngs(
     if face:
         family, bold = face["family"], bool(face["bold"])
 
+    spec = caption_spec()
     side = int(round(width * 0.085))
     avail = width - side * 2
-    base_size = max(24, int(round(height * cap.size_ratio)))
-    y = int(round(height * cap.y_ratio))
-    rise = max(8, int(round(height * cap.rise_ratio)))
-    outline = max(1.4, round(height * cap.outline_ratio, 1))
-    shadow = max(1.4, round(height * cap.shadow_ratio, 1))
-    fade_s = max(0.12, cap.fade_ms / 1000.0)
+    band_size = max(16, int(round(height * spec["size_ratio"])))
+    band_bottom = int(round(height * spec["ink_bottom_ratio"]))
+    blur = max(2, int(round(spec["shadow_blur_px"] * height / 1920.0)))
+    offset = max(1, int(round(spec["shadow_offset_px"] * height / 1920.0)))
+    shadow_alpha = float(spec["shadow_alpha"])
+    fade_in = max(0.05, spec["fade_in_frames"] / float(max(1, fps)))
+    fade_out = max(0.05, spec["fade_out_frames"] / float(max(1, fps)))
 
     probe_draw = ImageDraw.Draw(Image.new("L", (8, 8)))
 
@@ -475,185 +484,166 @@ def write_caption_pngs(
         except Exception:
             return font.getlength(text)
 
-    # One size for the whole reel, as before: fit every line first, then take
-    # the smallest that fits, so the type does not jump between shots.
-    items: list[dict] = []
-    cursor = 0.0
-    reel_size = base_size
+    def measure(line: str, font, rtl: bool) -> tuple[int, int, int, int]:
+        """Ink box of the shaped line, relative to its baseline start."""
+        try:
+            b = probe_draw.textbbox(
+                (0, 0),
+                line,
+                font=font,
+                anchor="ls",
+                direction="rtl" if rtl else "ltr",
+                language="ar" if rtl else "en",
+            )
+            return (int(round(b[0])), int(round(b[1])), int(round(b[2])), int(round(b[3])))
+        except Exception:
+            ascent, descent = font.getmetrics()
+            return (0, -ascent, int(round(shaped_len(line, font, rtl))), descent)
+
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    def draw_plate(line: str, font, rtl: bool, colour: str, tag: str) -> dict:
+        """One line, drawn at the band size, with the shadow the reference asks
+        for and nothing else on the plate. The plate carries a bleed wide enough
+        for the whole blur, so the shadow is never cut off at its own edge, and
+        the ink box it reports is measured from the drawn mask rather than from
+        the font's metrics."""
+        b = measure(line, font, rtl)
+        bleed = blur + offset + 2
+        canvas_w = max(8, (b[2] - b[0]) + 2 * bleed + offset)
+        canvas_h = max(8, (b[3] - b[1]) + 2 * bleed + offset)
+        mask = Image.new("L", (canvas_w, canvas_h), 0)
+        md = ImageDraw.Draw(mask)
+        at = (bleed - b[0], bleed - b[1])
+        try:
+            md.text(
+                at,
+                line,
+                font=font,
+                fill=255,
+                anchor="ls",
+                direction="rtl" if rtl else "ltr",
+                language="ar" if rtl else "en",
+            )
+        except Exception:
+            md.text(at, line, font=font, fill=255, anchor="ls")
+        ink = mask.getbbox()
+        if not ink:
+            raise RuntimeError(f"caption {tag} drew nothing")
+        # The shadow is the same glyph mask, pushed down and right by the offset,
+        # blurred by the blur radius and laid at half strength. No stroke: an
+        # outline thickens the letterform, the shadow only separates it.
+        shadow_mask = Image.new("L", (canvas_w, canvas_h), 0)
+        shadow_mask.paste(mask, (offset, offset))
+        shadow_mask = shadow_mask.filter(ImageFilter.GaussianBlur(blur))
+        shadow = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
+        shadow.putalpha(shadow_mask.point(lambda v: int(round(v * shadow_alpha))))
+        r, g, bl, _a = _rgba(colour)
+        paint = Image.new("RGBA", (canvas_w, canvas_h), (r, g, bl, 255))
+        paint.putalpha(mask)
+        plate = Image.alpha_composite(shadow, paint)
+        png_path = out_dir / f"cap_{tag}.png"
+        plate.save(png_path)
+        return {
+            "png": png_path,
+            "w": canvas_w,
+            "h": canvas_h,
+            "ink_top": ink[1],
+            "ink_bottom": ink[3],
+            "ink_left": ink[0],
+            "ink_right": ink[2],
+            "ink_h": ink[3] - ink[1],
+            "ink_w": ink[2] - ink[0],
+        }
+
+    boxes: list[dict] = []
+    plates: list[dict] = []
     face_used = ""
-    for sc in scenes:
+    cursor = 0.0
+    for index, sc in enumerate(scenes):
         dur = float(sc.get("effective_duration", sc.get("duration", 3.0)))
-        text = (sc.get("subtitle") or sc.get("narration") or "").strip()
-        item = {"sc": sc, "dur": dur, "text": text, "start": cursor}
+        start = cursor
         cursor += dur
+        text = (sc.get("subtitle") or sc.get("narration") or "").strip()
         if not text:
-            items.append(item)
             continue
         rtl = _is_arabic(text)
         fpath, face_family = _caption_face(text, family, bold)
         if not fpath:
             raise RuntimeError(f"no face on this image carries the caption {text!r}")
-        size = base_size
-        while size > 20:
-            font = _open_face(fpath, size, face_family, bold)
-            wrapped = _wrap_shaped(text, font, avail, rtl, shaped_len)
-            widest = max(shaped_len(w, font, rtl) for w in wrapped)
-            if widest <= avail and len(wrapped) <= cap.max_lines:
-                break
-            size -= 2
-        else:
-            font = _open_face(fpath, size, face_family, bold)
-            wrapped = _wrap_shaped(text, font, avail, rtl, shaped_len)[: cap.max_lines]
-        item.update({"rtl": rtl, "path": fpath, "family": face_family, "bold": bold, "size": size, "wrapped": wrapped})
-        reel_size = min(reel_size, size)
-        face_used = face_family
-        items.append(item)
-
-    out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    boxes: list[dict] = []
-    plates: list[dict] = []
-    for index, item in enumerate(items):
-        text = item.get("text") or ""
-        if not text:
-            continue
-        sc, dur, start = item["sc"], item["dur"], item["start"]
-        rtl = item["rtl"]
-        size = reel_size
-        font = _open_face(item["path"], size, item["family"], item.get("bold", True))
-        wrapped = _wrap_shaped(text, font, avail, rtl, shaped_len)
-        if len(wrapped) > cap.max_lines:
-            wrapped = wrapped[: cap.max_lines]
+        line = " ".join(text.split())
         second_word = ""
-        if cap.second_band_ratio > 0 and len(wrapped) > 1:
-            words = text.split()
+        if cap.second_band_ratio > 0:
+            words = line.split()
             if len(words) > 1:
                 second_word = words[-1]
-                wrapped = _wrap_shaped(" ".join(words[:-1]), font, avail, rtl, shaped_len)
-                if len(wrapped) > cap.max_lines:
-                    wrapped = wrapped[: cap.max_lines]
-
-        ascent, descent = font.getmetrics()
-        line_h = int(round((ascent + descent) * 1.02))
-        block_h = line_h * max(1, len(wrapped))
-        stroke = int(round(outline))
-        # A margin is measured from the stroke, not chosen: the outline is drawn
-        # outside the glyph outline, so anything closer than the stroke plus a
-        # real breathing space clips the first and last letters of the line.
-        margin = stroke * 2 + max(6, int(round(size * 0.06)))
-        pad = margin
-
-        top_band = cap.second_band_ratio > 0
-        top, bottom = (y, y + block_h) if top_band else (y - block_h, y)
-        box = {
-            "shot": sc.get("id"),
-            "start": start,
-            "end": start + dur,
-            "top": top,
-            "bottom": bottom,
-            "left": side,
-            "right": width - side,
-            "lines": len(wrapped),
-            "size": size,
-            "face": item["family"],
-        }
-        boxes.append(box)
-
-        # The plate is sized from what will actually be drawn, stroke included,
-        # not from the safe width: a plate that only hopes the text fits is how a
-        # line loses its first and last letters to the overlay edge.
-        def _ink_width(line: str) -> int:
-            try:
-                box = probe_draw.textbbox(
-                    (0, 0),
-                    line,
-                    font=font,
-                    anchor="ls",
-                    direction="rtl" if rtl else "ltr",
-                    language="ar" if rtl else "en",
-                    stroke_width=stroke,
-                )
-                return int(round(box[2] - box[0]))
-            except Exception:
-                return int(round(shaped_len(line, font, rtl))) + 2 * stroke
-
-        widest = max(_ink_width(line) for line in wrapped)
-        plate_w = widest + 2 * pad
-        plate_h = block_h + 2 * pad
-        if plate_w > width:
-            raise RuntimeError(
-                f"caption {sc.get('id')} needs {plate_w}px for the line plus its stroke, wider than the frame"
-            )
-        plate = Image.new("RGBA", (plate_w, plate_h), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(plate)
-        fill = _rgba(cap.colour)
-        edge = _rgba(cap.outline_colour)
-        for line_index, line in enumerate(wrapped):
-            baseline = pad + ascent + line_index * line_h
-            draw.text(
-                (plate_w // 2, baseline),
-                line,
-                font=font,
-                fill=fill,
-                anchor="ms",
-                stroke_width=stroke,
-                stroke_fill=edge,
-                direction="rtl" if rtl else "ltr",
-                language="ar" if rtl else "en",
-            )
-        ink = plate.getchannel("A").getbbox()
-        if ink and (
-            ink[0] < stroke
-            or ink[1] < stroke
-            or ink[2] > plate_w - stroke
-            or ink[3] > plate_h - stroke
-        ):
-            raise RuntimeError(
-                f"caption {sc.get('id')} reaches the plate edge {ink} in {plate_w}x{plate_h}: "
-                "the stroke would be clipped"
-            )
-        png_path = out_dir / f"cap_{sc.get('id')}_{index}.png"
-        plate.save(png_path)
-        plates.append(
+                line = " ".join(words[:-1])
+        # One line, shown whole. If it cannot sit inside the frame at the band
+        # size, this line shrinks to fit; it never stacks into a second row and
+        # it never runs off the edge.
+        line_size = band_size
+        font = _open_face(fpath, line_size, face_family, bold)
+        b = measure(line, font, rtl)
+        while (b[2] - b[0]) > avail and line_size > 16:
+            line_size -= 2
+            font = _open_face(fpath, line_size, face_family, bold)
+            b = measure(line, font, rtl)
+        plate = draw_plate(line, font, rtl, cap.colour, f"{sc.get('id')}_{index}")
+        left = max(0, int(round(width / 2 - (plate["ink_left"] + plate["ink_right"]) / 2)))
+        top = band_bottom - plate["ink_bottom"]
+        boxes.append(
             {
-                "png": png_path,
-                "left": max(0, int(round(width / 2 - plate_w / 2))),
-                "top": top - pad,
+                "shot": sc.get("id"),
                 "start": start,
                 "end": start + dur,
-                "rise": rise,
-                "fade": fade_s,
+                "top": top + plate["ink_top"],
+                "bottom": band_bottom,
+                "left": left + plate["ink_left"],
+                "right": left + plate["ink_right"],
+                "lines": 1,
+                "size": line_size,
+                "face": face_family,
             }
         )
+        plates.append(
+            {
+                "png": plate["png"],
+                "left": left,
+                "top": top,
+                "start": start,
+                "end": start + dur,
+                "rise": 0,
+                "fade": fade_in,
+                "fade_out": fade_out,
+            }
+        )
+        face_used = face_family
 
         if second_word:
-            word_h = line_h + 2 * pad
-            word_w = int(round(shaped_len(second_word, font, rtl))) + 2 * pad
-            word_img = Image.new("RGBA", (max(word_w, 8), word_h), (0, 0, 0, 0))
-            wdraw = ImageDraw.Draw(word_img)
-            wdraw.text(
-                (word_img.width // 2, pad + ascent),
-                second_word,
-                font=font,
-                fill=_rgba(cap.second_colour or cap.colour),
-                anchor="ms",
-                stroke_width=stroke,
-                stroke_fill=edge,
-                direction="rtl" if rtl else "ltr",
-                language="ar" if rtl else "en",
+            word_font = _open_face(fpath, band_size, face_family, bold)
+            word_plate = draw_plate(
+                second_word, word_font, rtl, cap.second_colour or cap.colour,
+                f"{sc.get('id')}_{index}_word",
             )
-            word_png = out_dir / f"cap_{sc.get('id')}_{index}_word.png"
-            word_img.save(word_png)
-            word_top = int(round(height * cap.second_band_ratio))
             plates.append(
                 {
-                    "png": word_png,
-                    "left": int(round(width / 2 - word_img.width / 2)),
-                    "top": word_top - pad,
+                    "png": word_plate["png"],
+                    "left": max(
+                        0,
+                        int(
+                            round(
+                                width / 2
+                                - (word_plate["ink_left"] + word_plate["ink_right"]) / 2
+                            )
+                        ),
+                    ),
+                    "top": int(round(height * cap.second_band_ratio)) - word_plate["ink_top"],
                     "start": start,
                     "end": start + dur,
-                    "rise": rise,
-                    "fade": fade_s,
+                    "rise": 0,
+                    "fade": fade_in,
+                    "fade_out": fade_out,
                 }
             )
 
@@ -661,14 +651,19 @@ def write_caption_pngs(
     return boxes, plates, face_used
 
 
-def caption_bed(boxes: list[dict], width: int, height: int, assets_dir, out_path: Path) -> Path | None:
-    """A caption needs something to sit on. Sample the band the type occupies and,
-    when it is bright or busy, lay a soft vertical fall-off behind it so white
-    type stays readable on a phone in daylight. Automatic, not per-piece."""
+def caption_bed(boxes: list[dict], width: int, height: int, assets_dir, out_path: Path) -> dict | None:
+    """A caption needs something to sit on, and the band it sits on comes from the
+    same numbers as the type: the measured ink box of every caption block,
+    extended by the shadow's own blur and by nothing else. When the frame under
+    that band is bright or busy, a soft vertical fall-off is laid inside exactly
+    that band, deepest at the glyph bottom, so white type stays readable on a
+    phone in daylight. Automatic, not per-piece. Returns the band it laid."""
     if not boxes:
         return None
-    top = max(0, min(b["top"] for b in boxes) - int(height * 0.02))
-    bottom = min(height, max(b["bottom"] for b in boxes) + int(height * 0.02))
+    spec = caption_spec()
+    blur = max(2, int(round(spec["shadow_blur_px"] * height / 1920.0)))
+    top = max(0, min(b["top"] for b in boxes) - blur)
+    bottom = min(height, max(b["bottom"] for b in boxes) + blur)
     if bottom - top < 8:
         return None
     bright, busy = 0.35, 0.12
@@ -701,7 +696,7 @@ def caption_bed(boxes: list[dict], width: int, height: int, assets_dir, out_path
             for x in range(width):
                 px[x, y] = (6, 6, 10, a)
         bed.save(out_path, "PNG")
-        return out_path
+        return {"path": out_path, "top": top, "bottom": bottom}
     except Exception:
         return None
 
@@ -1167,7 +1162,7 @@ async def render_timeline_project(
     if burn_subs:
         try:
             boxes, plates, face_used = write_caption_pngs(
-                scenes, cap_dir, width, height, style, assets_dir
+                scenes, cap_dir, width, height, style, assets_dir, fps=fps
             )
             await log_fn(
                 "stage_captions",
@@ -1184,8 +1179,8 @@ async def render_timeline_project(
                 f"Caption plates could not be drawn, fell back to the subtitle engine ({exc})",
                 {"blocks": len(boxes)},
             )
-    bed_png = caption_bed(boxes, width, height, assets_dir, project_dir / "caption_bed.png")
-    if bed_png:
+    bed = caption_bed(boxes, width, height, assets_dir, project_dir / "caption_bed.png")
+    if bed:
         await log_fn(
             "stage_captions",
             "Caption bed laid behind the band: the frame under the type was too bright to read against",
@@ -1231,9 +1226,9 @@ async def render_timeline_project(
     graph_parts: list[str] = []
     next_input = 2
     current = "[0:v]"
-    if bed_png:
-        bed_top = max(0, min(b["top"] for b in boxes) - int(height * 0.02))
-        cmd_mux.extend(["-i", str(bed_png)])
+    if bed:
+        bed_top = int(bed["top"])
+        cmd_mux.extend(["-i", str(bed["path"])])
         graph_parts.append(f"[0:v][{next_input}:v]overlay=0:{bed_top}[vbed]")
         current = "[vbed]"
         next_input += 1
@@ -1253,12 +1248,13 @@ async def render_timeline_project(
         )
         start_s = float(plate["start"])
         end_s = float(plate["end"])
-        fade_s = float(plate.get("fade", 0.3))
-        out_at = max(start_s, end_s - fade_s)
+        fade_in_s = float(plate.get("fade", 0.3))
+        fade_out_s = float(plate.get("fade_out", fade_in_s))
+        out_at = max(start_s, end_s - fade_out_s)
         graph_parts.append(
             f"[{next_input}:v]format=rgba,"
-            f"fade=in:st={start_s:.3f}:d={fade_s:.3f}:alpha=1,"
-            f"fade=out:st={out_at:.3f}:d={fade_s:.3f}:alpha=1[cap{plate_index}]"
+            f"fade=in:st={start_s:.3f}:d={fade_in_s:.3f}:alpha=1,"
+            f"fade=out:st={out_at:.3f}:d={fade_out_s:.3f}:alpha=1[cap{plate_index}]"
         )
         rise = int(plate.get("rise", 0))
         top_y = int(plate["top"])
