@@ -19,8 +19,11 @@ class ProviderEndpoint:
     last_error: str = ""
     last_ok_at: float = 0.0
     last_fail_at: float = 0.0
+    disabled_reason: str = ""  # set when the endpoint cannot answer at all
 
     def is_available(self) -> bool:
+        if self.disabled_reason:
+            return False
         if time.time() < self.cooldown_until:
             return False
         if self.tier != "local" and self.api_key_env and not os.getenv(self.api_key_env):
@@ -47,10 +50,17 @@ class ProviderEndpoint:
             "cooling_down_for": max(0.0, round(self.cooldown_until - time.time(), 1)),
             "failures": self.failures,
             "successes": self.ok_count,
-            "state": self.state(),
+            "state": "disabled" if self.disabled_reason else self.state(),
+            "disabled_reason": self.disabled_reason,
             "last_ok_at": self.last_ok_at or None,
             "last_error": self.last_error,
         }
+
+
+HF_DEAD_REASON = (
+    "no inference credits on this account: Hugging Face answers 402 Purchase "
+    "pre-paid credits, or 400 model_not_supported, for every model tried"
+)
 
 
 class FreeTierRouter:
@@ -77,7 +87,8 @@ class FreeTierRouter:
                 "hf-qwen-72b", "llm", "free", 3,
                 "https://router.huggingface.co/hf-inference/models/Qwen/Qwen2.5-72B-Instruct/v1/chat/completions",
                 "HF_TOKEN", "Qwen/Qwen2.5-72B-Instruct"
-            ),
+            ,
+                disabled_reason=HF_DEAD_REASON),
             ProviderEndpoint(
                 "realzawy-local-director", "llm", "local", 99,
                 "local://director", "", "rule-director-v2"
@@ -102,12 +113,14 @@ class FreeTierRouter:
                 "hf-ltx-video", "video", "free", 1,
                 "https://router.huggingface.co/hf-inference/models/Lightricks/LTX-Video",
                 "HF_TOKEN", "Lightricks/LTX-Video"
-            ),
+            ,
+                disabled_reason=HF_DEAD_REASON),
             ProviderEndpoint(
                 "hf-wan-2-1-t2v", "video", "free", 2,
                 "https://router.huggingface.co/hf-inference/models/Wan-AI/Wan2.1-T2V-1.3B",
                 "HF_TOKEN", "Wan-AI/Wan2.1-T2V-1.3B"
-            ),
+            ,
+                disabled_reason=HF_DEAD_REASON),
             ProviderEndpoint(
                 "realzawy-camera-motion", "video", "local", 99,
                 "local://motion-ffmpeg", "", "zoompan-cinema-v2"
@@ -122,7 +135,8 @@ class FreeTierRouter:
                 "hf-kokoro-82m", "tts", "free", 2,
                 "https://router.huggingface.co/hf-inference/models/hexgrad/Kokoro-82M",
                 "HF_TOKEN", "Kokoro-82M"
-            ),
+            ,
+                disabled_reason=HF_DEAD_REASON),
             ProviderEndpoint(
                 "realzawy-voice-align", "tts", "local", 99,
                 "local://voice-align", "", "wav-sync-v1"
@@ -133,7 +147,8 @@ class FreeTierRouter:
                 "hf-musicgen-small", "music", "free", 1,
                 "https://router.huggingface.co/hf-inference/models/facebook/musicgen-small",
                 "HF_TOKEN", "facebook/musicgen-small"
-            ),
+            ,
+                disabled_reason=HF_DEAD_REASON),
             ProviderEndpoint(
                 "realzawy-harmonic-synth", "music", "local", 99,
                 "local://synth-bed", "", "fm-cinema-pad-v2"
