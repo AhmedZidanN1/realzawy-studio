@@ -9,8 +9,9 @@ from styles import Style, build_visual_prompt, get_style
 from stylefx import has_treatment, stylize
 from primitives import (
     english_visual_prompt,
+    drawn_scene,
+    has_person,
     no_person_guard,
-    skin_fraction,
     wants_person,
     generate_image_asset,
     generate_video_clip,
@@ -539,32 +540,59 @@ async def render_timeline_project(
             # person, a face-dominant frame is the wrong picture, so it is
             # regenerated once with a hard negative before it is accepted.
             if not wants_person(sc.get("subject_ar") or sc.get("visual_prompt") or ""):
-                frac = skin_fraction(img_path)
-                if frac > 0.45:
+                hit, info = has_person(img_path)
+                if hit:
                     await log_fn(
                         "stage_subject",
-                        f"[{shot_id}] Frame did not match the script line; regenerating without people",
-                        {"shot": shot_id, "skin": round(frac, 3)},
+                        f"[{shot_id}] Frame rejected: a person is in a shot whose line names none ({info})",
+                        {"shot": shot_id, "check": info},
                     )
-                    hard = sc["visual_prompt"] + ", empty scene, no people, no faces, no portrait, no figure"
-                    try:
-                        await router.execute_with_failover(
-                            "image",
-                            lambda ep, pr=hard, p=str(img_path): generate_image_asset(
-                                ep, pr, p, width, height
-                            ),
-                            log_fn,
-                        )
-                        after = skin_fraction(img_path)
+                    empty = ", empty scene, no people, no faces, no portrait, no figure"
+                    candidates = [
+                        sc["visual_prompt"] + empty,
+                        build_visual_prompt(
+                            style,
+                            "wide empty view, no subject, riverside city skyline at dusk, water reflections",
+                            "",
+                        ) + empty,
+                    ]
+                    accepted = False
+                    for attempt, cand in enumerate(candidates, start=2):
+                        try:
+                            await router.execute_with_failover(
+                                "image",
+                                lambda ep, pr=cand, p=str(img_path): generate_image_asset(
+                                    ep, pr, p, width, height
+                                ),
+                                log_fn,
+                            )
+                        except Exception as exc:
+                            await log_fn(
+                                "stage_subject",
+                                f"[{shot_id}] Candidate {attempt} failed to generate ({exc})",
+                                {"shot": shot_id},
+                            )
+                            continue
+                        still, info2 = has_person(img_path)
+                        if not still:
+                            sc["visual_prompt"] = cand
+                            accepted = True
+                            await log_fn(
+                                "stage_subject",
+                                f"[{shot_id}] Candidate {attempt} accepted: no person detected ({info2})",
+                                {"shot": shot_id, "check": info2},
+                            )
+                            break
                         await log_fn(
                             "stage_subject",
-                            f"[{shot_id}] Subject check after retry: {'clean' if after <= 0.45 else 'still reads as a person'}",
-                            {"shot": shot_id, "skin": round(after, 3)},
+                            f"[{shot_id}] Candidate {attempt} rejected: a person is still in frame ({info2})",
+                            {"shot": shot_id, "check": info2},
                         )
-                    except Exception as exc:
+                    if not accepted:
+                        drawn_scene(img_path, width, height)
                         await log_fn(
                             "stage_subject",
-                            f"[{shot_id}] Retry failed ({exc}); keeping the first frame",
+                            f"[{shot_id}] Every candidate had a person; drew the shot instead",
                             {"shot": shot_id},
                         )
 
