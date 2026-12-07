@@ -25,6 +25,9 @@ class Caption:
     bold: bool = True
     max_lines: int = 3
     scrim: bool = False    # a translucent box, only where legibility needs it
+    second_band_ratio: float = 0.0   # 0 = one band; >0 = a second title band, measured from the top
+    second_colour: str = ""
+    top_limit_ratio: float = 0.52    # captions may not climb above this
 
 
 @dataclass(frozen=True)
@@ -259,15 +262,19 @@ STYLES: tuple[Style, ...] = (
         caption=Caption(
             font_arabic="Noto Naskh Arabic",
             font_latin="DejaVu Sans",
-            size_ratio=0.038,
-            colour="&H0072A2BE",
+            size_ratio=0.044,
+            colour="&H00F7F2EF",
             outline_colour="&H6E0D141D",
             outline_ratio=0.0022,
             shadow_ratio=0.0032,
-            y_ratio=0.800,
+            y_ratio=0.119,
             fade_ms=600,
-            rise_ratio=0.010,
+            rise_ratio=0.006,
             tracking=1.0,
+            max_lines=2,
+            second_band_ratio=0.158,
+            second_colour="&H0072A2BE",
+            top_limit_ratio=0.08,
         ),
         never="no comedy styling, no casual modern look, no faces, no fingers",
         palette=("#1D140D", "#7D5B3B", "#BEA272", "#B34933", "#EFF2F7"),
