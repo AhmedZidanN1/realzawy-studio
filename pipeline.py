@@ -1590,7 +1590,11 @@ async def render_timeline_project(
                     )
                     _after = _frame_contrast(str(_composite), _box, _plate_png, _CORE_INSET_X, _CORE_INSET_Y)
                     _alpha = _a
-                    if _after["ratio"] >= 12.0 or _a >= 0.85:
+                    # Stop at the first rung that clears the floor. The old
+                    # 12:1 aim is gone: on a 0.9-luminance background no scrim
+                    # that is still a scrim reaches it, so it was a target
+                    # nothing could hit and it does not belong in the spec.
+                    if _after["ratio"] >= 4.5 or _a >= 0.85:
                         break
                 scrims[round(float(_box["start"]), 3)] = _scrim
             _row = {
@@ -1614,7 +1618,7 @@ async def render_timeline_project(
         if gate_worst:
             await log_fn(
                 "caption_contrast_worst",
-                "Worst caption block: %s at %.2fs, %.2f:1 after the treatment, target 12:1, floor 4.5:1"
+                "Worst caption block: %s at %.2fs, %.2f:1 after the treatment, floor 4.5:1"
                 % (gate_worst["shot"], gate_worst["at"], gate_worst["contrast_after"]),
                 gate_worst,
             )
@@ -1622,7 +1626,7 @@ async def render_timeline_project(
             "ran": True,
             "definition": _GATE_DEFINITION,
             "floor": 4.5,
-            "aim": 12.0,
+            # aim dropped: 12:1 is unreachable on a 0.9-luminance background with any scrim that is not a plate, so the floor is the requirement
             "worst": gate_worst,
             "ok": bool(gate_worst and gate_worst["contrast_after"] >= 4.5),
         }
@@ -1696,6 +1700,17 @@ async def render_timeline_project(
         )
         current = f"[v{plate_index}]"
         next_input += 1
+    graph_parts.append(f"{current}format=yuv420p[v]")
+    cmd_mux.extend(["-filter_complex", ";".join(graph_parts), "-map", "[v]", "-map", "1:a"])
+    cmd_mux.extend(
+        [
+            "-c:v", "libx264", "-crf", "17", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+            "-threads", "2", "-x264-params", "threads=2",
+            "-c:a", "aac", "-b:a", "192k", "-shortest", str(pre_fps),
+        ]
+    )
+    await run_cmd(cmd_mux)
+
     # The size pair. The plate solved to a number; this measures the finished
     # frame with the same mask and reports both. If the frame does not land on
     # 0.0260 of the height the translation is wrong, the reel is the wrong size,
@@ -1742,17 +1757,6 @@ async def render_timeline_project(
         timeline["caption_size_pair"] = {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)}
         timeline["caption_gate_ok"] = False
 
-    graph_parts.append(f"{current}format=yuv420p[v]")
-    cmd_mux.extend(["-filter_complex", ";".join(graph_parts), "-map", "[v]", "-map", "1:a"])
-    cmd_mux.extend(
-        [
-            "-c:v", "libx264", "-crf", "17", "-preset", "veryfast", "-pix_fmt", "yuv420p",
-            "-threads", "2", "-x264-params", "threads=2",
-            "-c:a", "aac", "-b:a", "192k", "-shortest", str(pre_fps),
-        ]
-    )
-    await run_cmd(cmd_mux)
-
     final_mp4 = project_dir / "final_output.mp4"
     await interpolate_fps_if_needed(str(pre_fps), str(final_mp4), fps)
 
@@ -1764,7 +1768,14 @@ async def render_timeline_project(
     )
 
     timeline["scenes"] = scenes
-    timeline["output_url"] = f"/workspace/{project_dir.name}/final_output.mp4"
+    # An ungated reel is not a reel. The file stays on disk so the gate's
+    # frames can be inspected, but nothing downstream is handed a playable
+    # URL for a run that did not pass.
+    if timeline.get("caption_gate_ok"):
+        timeline["output_url"] = f"/workspace/{project_dir.name}/final_output.mp4"
+    else:
+        timeline["output_url"] = None
+        timeline["output_withheld"] = "caption gate did not pass; the reel is not published"
     timeline["probe"] = final_probe["format"]
     timeline["streams"] = [
         {"codec_type": s.get("codec_type"), "codec_name": s.get("codec_name"),
