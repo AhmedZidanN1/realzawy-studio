@@ -112,14 +112,16 @@ def _wrap(text: str, font, max_w: int) -> list[str]:
     return lines
 
 
-def _band_luma(img_path: Path, y0: int, y1: int) -> tuple[float, float]:
-    """Mean and spread of brightness in the strip the caption will sit on."""
+def _band_luma(img_path: Path, x0: int, y0: int, x1: int, y1: int) -> tuple[float, float]:
+    """Mean and spread of brightness in the exact box the caption will sit in -
+    the pixels under the type, not a full-width strip that the type only partly
+    covers."""
     try:
         from PIL import Image, ImageStat
 
         im = Image.open(img_path).convert("L")
         w, h = im.size
-        strip = im.crop((0, max(0, y0), w, min(h, y1)))
+        strip = im.crop((max(0, x0), max(0, y0), min(w, x1), min(h, y1)))
         st = ImageStat.Stat(strip)
         return st.mean[0] / 255.0, st.stddev[0] / 255.0
     except Exception:
@@ -238,7 +240,11 @@ def write_ass(
             bright, busy = (0.35, 0.12)
             if assets_dir:
                 bright, busy = _band_luma(
-                    Path(assets_dir) / f"{sc.get('id')}_keyframe.png", top, bottom
+                    Path(assets_dir) / f"{sc.get('id')}_keyframe.png",
+                    side,
+                    top,
+                    width - side,
+                    bottom,
                 )
             needs_scrim = cap.scrim or bright > 0.60 or busy > 0.26
             fade_ms = int(round(cap.fade_ms))
